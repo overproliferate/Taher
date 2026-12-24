@@ -206,6 +206,7 @@ const pinnedApps = [
 let openWindows = [];
 
 function appMark(win) {
+  if (win.icon) return `<img class="app-ico" alt="" src="${escapeHtml(win.icon)}" />`;
   const name = String(win.process || win.title || "?").replace(/\.exe$/i, "");
   const letter = (name[0] || "?").toUpperCase();
   return `<span class="app-letter">${escapeHtml(letter)}</span>`;
@@ -681,6 +682,19 @@ document.body.addEventListener("click", async (e) => {
     await refreshWindows();
     return;
   }
+  const toggleBtn = e.target.closest("[data-toggle]");
+  if (toggleBtn) {
+    const result = await window.taher.command("toggle", { name: toggleBtn.dataset.toggle, value: toggleBtn.dataset.on === "1" });
+    await window.TaherWidgetView.refreshLocal();
+    if (widgetOpen) $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(widgetOpen, state);
+    if (result && result.ok === false && widgetOpen) {
+      const note = document.createElement("p");
+      note.className = "date";
+      note.textContent = result.error || "Windows did not change that setting.";
+      $("widget-panel").appendChild(note);
+    }
+    return;
+  }
   const muteBtn = e.target.closest("[data-mute]");
   if (muteBtn) {
     await window.taher.command("mute", { value: muteBtn.dataset.mute === "1" });
@@ -784,7 +798,8 @@ document.body.addEventListener("input", async (e) => {
     if (readout) readout.textContent = String(value);
     await window.taher.command("volume", { value: value / 100 });
     await window.TaherWidgetView.refreshLocal();
-    renderWidgets();
+    const pill = document.querySelector(".pill.volume");
+    if (pill && window.TaherWidgetView) pill.innerHTML = `${icons.volume || ""}${window.TaherWidgetView.pillLabel("volume", state)}`;
     return;
   }
   if (e.target.id === "widget-brightness") {

@@ -301,12 +301,18 @@
     if (id === "dnd") return `<h3>Do not disturb</h3><p class="date">Windows keeps this setting. Taher opens it rather than guessing the current state.</p><button class="chip" data-launch="ms-settings:quiethours" type="button">Open Do not disturb</button>`;
     if (id === "night") return `<h3>Night light</h3><button class="chip" data-launch="ms-settings:nightlight" type="button">Open Night light</button>`;
     if (id === "tray" || id === "toggles") {
+      const t = local?.toggles || {};
+      const chip = (name, label) => {
+        const on = t[name];
+        const text = on == null ? label : `${label} ${on ? "On" : "Off"}`;
+        return `<button class="chip ${on ? "on" : ""}" data-toggle="${name}" data-on="${on ? "0" : "1"}" type="button">${text}</button>`;
+      };
       return `<h3>Quick toggles</h3><div class="toggle-grid">
-        <button class="chip" data-launch="ms-settings:network-wifi" type="button">Wi-Fi</button>
-        <button class="chip" data-launch="ms-settings:bluetooth" type="button">Bluetooth</button>
-        <button class="chip" data-launch="ms-settings:quiethours" type="button">Do not disturb</button>
-        <button class="chip" data-launch="ms-settings:nightlight" type="button">Night light</button>
-      </div><p class="date">Each button opens the matching Windows control so the change is real.</p>
+        ${chip("wifi", "Wi-Fi")}
+        ${chip("bluetooth", "Bluetooth")}
+        ${chip("dnd", "Do not disturb")}
+        ${chip("night", "Night light")}
+      </div><p class="date">${esc(t.detail || "Each button changes that Windows setting.")}</p>
       <label class="date">Sound<input class="widget-range" id="widget-volume" type="range" min="0" max="100" value="${s.volume == null ? 0 : Math.round(s.volume * 100)}" /></label>
       <label class="date">Brightness<input class="widget-range" id="widget-brightness" type="range" min="0" max="100" value="${s.brightness == null ? 70 : s.brightness}" /></label>`;
     }

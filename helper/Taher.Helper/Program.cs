@@ -5,6 +5,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Management;
+using Microsoft.Win32;
+using Windows.Devices.Radios;
 using Windows.Media.Control;
 using Windows.UI.Notifications;
 using Windows.UI.Notifications.Management;
@@ -146,6 +148,14 @@ internal static class Program
                 case "brightness":
                     if (root.TryGetProperty("value", out var bri)) Brightness.Set(bri.GetInt32());
                     Reply(root, new { brightness = Brightness.Get() });
+                    break;
+                case "toggles":
+                    Reply(root, QuickToggles.Read());
+                    break;
+                case "toggle":
+                    Reply(root, QuickToggles.Set(
+                        root.TryGetProperty("name", out var toggleName) ? toggleName.GetString() ?? "" : "",
+                        root.TryGetProperty("value", out var toggleValue) && toggleValue.GetBoolean()));
                     break;
                 case "media":
                     Reply(root, Media.Read().GetAwaiter().GetResult());
@@ -344,9 +354,13 @@ internal static class Program
 
     private static IntPtr OnHook(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0)
-        {
+            if (nCode >= 0)
+            {
             var info = Marshal.PtrToStructure<KbdLlHook>(lParam);
+            // Synthetic keys, including the Win down Taher sends for a shortcut,
+            // must reach Windows. Swallowing them leaves Win logically held.
+            if ((info.flags & 0x10) != 0)
+                return CallNextHookEx(_hook, nCode, wParam, lParam);
             var vk = info.vkCode;
             var msg = wParam.ToInt32();
             var down = msg is 0x0100 or 0x0104;
@@ -666,7 +680,8 @@ internal static class WindowList
             try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { }
             // Live thumbnails for the first windows. Later cards still show the icon and title.
             var preview = list.Count < 8 ? CapturePreview(hwnd) : null;
-            list.Add(new { hwnd = hwnd.ToInt64().ToString(), title, process = proc, preview, foreground = hwnd == GetForegroundWindow() });
+            var icon = WindowIcon(hwnd, pid);
+            list.Add(new { hwnd = hwnd.ToInt64().ToString(), title, process = proc, preview, icon, foreground = hwnd == GetForegroundWindow() });
             return true;
         }, IntPtr.Zero);
         return list;
@@ -720,6 +735,36 @@ internal static class WindowList
         }
     }
 
+    private static string? WindowIcon(IntPtr hwnd, uint pid)
+    {
+        try
+        {
+            var handle = SendMessage(hwnd, 0x007F, (IntPtr)1, IntPtr.Zero); // WM_GETICON ICON_BIG
+            if (handle == IntPtr.Zero) handle = SendMessage(hwnd, 0x007F, IntPtr.Zero, IntPtr.Zero);
+            if (handle == IntPtr.Zero) handle = GetClassLongPtr(hwnd, -14); // GCL_HICON
+            Icon? owned = null;
+            if (handle == IntPtr.Zero)
+            {
+                try
+                {
+                    var path = Process.GetProcessById((int)pid).MainModule?.FileName;
+                    if (!string.IsNullOrWhiteSpace(path)) owned = Icon.ExtractAssociatedIcon(path);
+                }
+                catch { }
+            }
+            using var icon = owned ?? (handle == IntPtr.Zero ? null : Icon.FromHandle(handle));
+            if (icon == null) return null;
+            using var bmp = icon.ToBitmap();
+            using var ms = new MemoryStream();
+            bmp.Save(ms, ImageFormat.Png);
+            return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static bool LooksBlank(Bitmap bmp)
     {
         var dark = 0;
@@ -764,6 +809,8 @@ internal static class WindowList
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out Rect lpRect);
     [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] private static extern IntPtr GetClassLongPtr(IntPtr hWnd, int nIndex);
 }
 
 internal static class AppIndex
@@ -1283,4 +1330,124 @@ internal static class AppBar
     [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? lpModuleName);
+}
+
+internal static class QuickToggles
+{
+    private const string NightState = @"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate";
+    private const string QuietState = @"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.donotdisturb.quiethourssettings\windows.data.donotdisturb.quiethourssettings";
+
+    public static object Read()
+    {
+        var wifi = RadioOn(RadioKind.WiFi);
+        var bluetooth = RadioOn(RadioKind.Bluetooth);
+        return new
+        {
+            wifi,
+            bluetooth,
+            dnd = CloudOn(QuietState),
+            night = NightLightOn(),
+            detail = ""
+        };
+    }
+
+    public static object Set(string name, bool on)
+    {
+        try
+        {
+            switch (name)
+            {
+                case "wifi":
+                    SetRadio(RadioKind.WiFi, on);
+                    break;
+                case "bluetooth":
+                    SetRadio(RadioKind.Bluetooth, on);
+                    break;
+                case "night":
+                    SetNightLight(on);
+                    break;
+                case "dnd":
+                    SetCloud(QuietState, on);
+                    break;
+                default:
+                    return new { ok = false, error = "Unknown toggle", state = Read() };
+            }
+            return new { ok = true, state = Read() };
+        }
+        catch (Exception ex)
+        {
+            return new { ok = false, error = ex.Message, state = Read() };
+        }
+    }
+
+    private static bool? RadioOn(RadioKind kind)
+    {
+        try
+        {
+            var radios = Radio.GetRadiosAsync().AsTask().GetAwaiter().GetResult();
+            var radio = radios.FirstOrDefault(item => item.Kind == kind);
+            if (radio == null) return null;
+            return radio.State == RadioState.On;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void SetRadio(RadioKind kind, bool on)
+    {
+        var access = Radio.RequestAccessAsync().AsTask().GetAwaiter().GetResult();
+        if (access != RadioAccessStatus.Allowed)
+            throw new InvalidOperationException("Windows did not allow Taher to change this radio.");
+        var radios = Radio.GetRadiosAsync().AsTask().GetAwaiter().GetResult();
+        var radio = radios.FirstOrDefault(item => item.Kind == kind)
+            ?? throw new InvalidOperationException("This PC has no matching radio.");
+        var result = radio.SetStateAsync(on ? RadioState.On : RadioState.Off).AsTask().GetAwaiter().GetResult();
+        if (result != RadioAccessStatus.Allowed)
+            throw new InvalidOperationException("Windows refused the radio change.");
+    }
+
+    private static bool? NightLightOn()
+    {
+        var data = ReadCloud(NightState);
+        if (data == null || data.Length < 19) return null;
+        return data[18] == 0x15;
+    }
+
+    private static void SetNightLight(bool on)
+    {
+        var data = ReadCloud(NightState) ?? new byte[24];
+        if (data.Length < 24) Array.Resize(ref data, 24);
+        data[18] = on ? (byte)0x15 : (byte)0x13;
+        WriteCloud(NightState, data);
+    }
+
+    private static bool? CloudOn(string path)
+    {
+        var data = ReadCloud(path);
+        if (data == null || data.Length < 19) return null;
+        return data[18] == 0x15;
+    }
+
+    private static void SetCloud(string path, bool on)
+    {
+        var data = ReadCloud(path) ?? new byte[24];
+        if (data.Length < 24) Array.Resize(ref data, 24);
+        data[18] = on ? (byte)0x15 : (byte)0x13;
+        WriteCloud(path, data);
+    }
+
+    private static byte[]? ReadCloud(string path)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(path);
+        return key?.GetValue("Data") as byte[];
+    }
+
+    private static void WriteCloud(string path, byte[] data)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(path, true)
+            ?? throw new InvalidOperationException("Windows did not open this setting.");
+        key.SetValue("Data", data, RegistryValueKind.Binary);
+    }
 }

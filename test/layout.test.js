@@ -38,6 +38,12 @@ test("a crowded bar hides whole pills instead of clipping the right cluster", ()
   assert.equal(fit.includes("scrollLeft"), false);
 });
 
+test("the reserved bar height follows display scaling", () => {
+  const main = fs.readFileSync(path.join(__dirname, "..", "electron", "main.js"), "utf8");
+  assert.match(main, /scaleFactor/);
+  assert.match(main, /reservedBarHeight/);
+});
+
 test("the sound hover panel includes a volume slider and mute", () => {
   const vm = require("node:vm");
   const context = { window: {}, console };

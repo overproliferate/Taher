@@ -909,7 +909,7 @@ async function syncAgentServer() {
   fs.writeFileSync(path.join(app.getPath("userData"), "agent-endpoint.json"), JSON.stringify({ host: HOST, port }, null, 2));
 }
 
-const previewControls = { volume: 0.38, muted: false, brightness: 70 };
+const previewControls = { volume: 0.38, muted: false, brightness: 70, wifi: true, bluetooth: true, dnd: false, night: false };
 
 async function mockHelper(cmd, payload = {}) {
   if (cmd === "stats") {
@@ -930,15 +930,27 @@ async function mockHelper(cmd, payload = {}) {
     previewControls.brightness = Math.max(0, Math.min(100, Number(payload.value) || 0));
     return { brightness: previewControls.brightness };
   }
+  if (cmd === "toggles") {
+    return { wifi: previewControls.wifi, bluetooth: previewControls.bluetooth, dnd: previewControls.dnd, night: previewControls.night, detail: "Preview toggles on this desktop." };
+  }
+  if (cmd === "toggle") {
+    const name = String(payload.name || "");
+    if (name in previewControls) previewControls[name] = !!payload.value;
+    return { ok: true, state: { wifi: previewControls.wifi, bluetooth: previewControls.bluetooth, dnd: previewControls.dnd, night: previewControls.night, detail: "Preview toggles on this desktop." } };
+  }
   if (cmd === "windows") {
+    const icon = (fill, mark) => {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="7" fill="${fill}"/><text x="16" y="22" text-anchor="middle" font-size="16" font-family="Segoe UI, sans-serif" fill="#fff">${mark}</text></svg>`;
+      return "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
+    };
     return {
       sample: true,
       windows: [
-        { hwnd: "1", title: "Project notes", process: "notepad", sample: true, foreground: true },
-        { hwnd: "2", title: "Downloads", process: "explorer", sample: true },
-        { hwnd: "3", title: "Starry Night reference", process: "msedge", sample: true },
-        { hwnd: "4", title: "Windows PowerShell", process: "powershell", sample: true },
-        { hwnd: "5", title: "Taher — bar.js", process: "code", sample: true }
+        { hwnd: "1", title: "Project notes", process: "notepad", sample: true, foreground: true, icon: icon("#3b82f6", "N") },
+        { hwnd: "2", title: "Downloads", process: "explorer", sample: true, icon: icon("#d97706", "E") },
+        { hwnd: "3", title: "Starry Night reference", process: "msedge", sample: true, icon: icon("#0ea5e9", "B") },
+        { hwnd: "4", title: "Windows PowerShell", process: "powershell", sample: true, icon: icon("#1d4ed8", "P") },
+        { hwnd: "5", title: "Taher — bar.js", process: "code", sample: true, icon: icon("#2563eb", "C") }
       ]
     };
   }
@@ -964,6 +976,13 @@ async function mockHelper(cmd, payload = {}) {
     };
   }
   return { ok: true };
+}
+
+function reservedBarHeight() {
+  // The helper reserves screen pixels. Electron sizes are device-independent,
+  // so a scaled display needs the physical bar height or caption buttons stay covered.
+  const scale = screen.getPrimaryDisplay().scaleFactor || 1;
+  return Math.max(48, Math.round((BAR_H + 12) * scale));
 }
 
 function placeBar() {
@@ -1096,7 +1115,7 @@ function openViewer() {
 async function applyShell() {
   placeBar();
   if (state.hideTaskbar && isWin) {
-    await helperCommand("hide-taskbar", { bar: state.bar, height: BAR_H + 12 });
+    await helperCommand("hide-taskbar", { bar: state.bar, height: reservedBarHeight() });
   } else {
     await helperCommand("show-taskbar");
     if (isWin) restoreTaskbar();
@@ -1212,8 +1231,10 @@ async function widgetLocal() {
     isWin ? Promise.resolve("") : live.keyboardLayout(),
     isWin ? Promise.resolve(null) : live.gpuInfo()
   ]);
+  const toggles = await helperCommand("toggles");
   return {
     stats,
+    toggles,
     cpuTop,
     ramTop,
     ping,
