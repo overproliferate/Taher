@@ -30,12 +30,15 @@ const PROVIDERS = {
 };
 
 function providerList() {
-  return Object.values(PROVIDERS).map((p) => ({
-    id: p.id,
-    name: p.name,
-    vendor: p.vendor,
-    model: p.model
-  }));
+  return [
+    ...Object.values(PROVIDERS).map((p) => ({
+      id: p.id,
+      name: p.name,
+      vendor: p.vendor,
+      model: p.model
+    })),
+    { id: "jarvis", name: "Jarvis (Grok Bot)", vendor: "Grok Bot", model: "" }
+  ];
 }
 
 function tokenOrNull(value) {
@@ -165,6 +168,11 @@ function emptyBucket() {
   return { requests: 0, inputTokens: 0, outputTokens: 0, inputUnavailable: 0, outputUnavailable: 0 };
 }
 
+function addJarvis(bucket, event) {
+  if (event.kind === "reply") bucket.replies += 1;
+  else bucket.sent += 1;
+}
+
 function addEvent(bucket, event) {
   bucket.requests += 1;
   if (event.inputTokens == null) bucket.inputUnavailable += 1;
@@ -180,10 +188,19 @@ function summarizeUsage(events, now = Date.now()) {
   for (const id of Object.keys(PROVIDERS)) {
     out[id] = { today: emptyBucket(), month: emptyBucket() };
   }
+  out.jarvis = {
+    today: { sent: 0, replies: 0 },
+    month: { sent: 0, replies: 0 }
+  };
   for (const event of events || []) {
     if (!out[event.provider]) continue;
     const at = new Date(event.at).getTime();
     if (!Number.isFinite(at)) continue;
+    if (event.provider === "jarvis") {
+      if (at >= month) addJarvis(out.jarvis.month, event);
+      if (at >= day) addJarvis(out.jarvis.today, event);
+      continue;
+    }
     if (at >= month) addEvent(out[event.provider].month, event);
     if (at >= day) addEvent(out[event.provider].today, event);
   }
@@ -191,6 +208,9 @@ function summarizeUsage(events, now = Date.now()) {
 }
 
 function formatUsage(bucket) {
+  if (bucket && (bucket.sent != null || bucket.replies != null) && bucket.requests == null) {
+    return `${bucket.sent || 0} messages sent · ${bucket.replies || 0} replies received`;
+  }
   const input = bucket.inputUnavailable && !bucket.inputTokens
     ? "input tokens unavailable"
     : `${bucket.inputTokens} in${bucket.inputUnavailable ? " (some unavailable)" : ""}`;

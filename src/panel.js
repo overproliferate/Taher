@@ -15,6 +15,8 @@ let aiProvider = "grok";
 let aiDraft = "";
 let aiBusy = false;
 let aiError = "";
+let jarvisWaiting = false;
+let jarvisOutgoing = "";
 
 const settingsPages = [
   { name: "Display settings", target: "ms-settings:display" },
@@ -415,18 +417,28 @@ function renderSettings() {
       <div>
         <div class="date">Default AI assistant</div>
         <div class="choice" id="ai-default">
-          ${["grok", "gemini", "claude", "openai"].map((id) => {
-            const label = { grok: "Grok", gemini: "Gemini", claude: "Claude", openai: "ChatGPT" }[id];
+          ${["grok", "gemini", "claude", "openai", "jarvis"].map((id) => {
+            const label = { grok: "Grok", gemini: "Gemini", claude: "Claude", openai: "ChatGPT", jarvis: "Jarvis (Grok Bot)" }[id];
             return `<button class="chip ${(state.aiProvider || "grok") === id ? "on" : ""}" data-ai-default="${id}" type="button">${label}</button>`;
           }).join("")}
         </div>
-        <div class="date">Each assistant uses your own API key. Keys stay on this PC. A saved key is shown only as a short hint.</div>
+        <div class="date">Grok, Gemini, Claude, and ChatGPT use your own API key. Jarvis (Grok Bot) needs no provider API key. Keys stay on this PC. A saved key is shown only as a short hint.</div>
         ${["grok", "gemini", "claude", "openai"].map((id) => {
           const label = { grok: "Grok (xAI)", gemini: "Gemini (Google)", claude: "Claude (Anthropic)", openai: "ChatGPT (OpenAI)" }[id];
           const hint = state.aiHints?.[id];
           return `<label class="date">${label}<input class="search ai-key" data-ai-key="${id}" type="password" autocomplete="off" placeholder="${hint ? `Saved ${hint}` : "Paste API key"}" /></label>
             <button class="chip" data-ai-clear="${id}" type="button">Remove ${label} key</button>`;
         }).join("")}
+      </div>
+      <div class="jarvis-connection">
+        <div class="date">Jarvis connection</div>
+        <div class="date">Leave these empty until the webhook and inbox are set. The sender key and inbox token stay on this PC and are shown only as a short hint after saving.</div>
+        <label class="date">Webhook URL<input class="search" id="jarvis-webhook" value="${escapeHtml(state.jarvisWebhookUrl || "")}" placeholder="https://" autocomplete="off" /></label>
+        <label class="date">Webhook sender key<input class="search jarvis-secret" data-jarvis-secret="senderKey" type="password" autocomplete="off" placeholder="${state.jarvisSenderHint ? `Saved ${state.jarvisSenderHint}` : "Sender key"}" /></label>
+        <button class="chip" data-jarvis-clear="senderKey" type="button">Remove sender key</button>
+        <label class="date">Inbox URL<input class="search" id="jarvis-inbox" value="${escapeHtml(state.jarvisInboxUrl || "")}" placeholder="https://" autocomplete="off" /></label>
+        <label class="date">Inbox token<input class="search jarvis-secret" data-jarvis-secret="inboxToken" type="password" autocomplete="off" placeholder="${state.jarvisInboxHint ? `Saved ${state.jarvisInboxHint}` : "Inbox token"}" /></label>
+        <button class="chip" data-jarvis-clear="inboxToken" type="button">Remove inbox token</button>
       </div>
       <div>
         <div class="date">Spotlight shortcut</div>
@@ -500,6 +512,9 @@ function toggle(list, id) {
 }
 
 function usageLine(bucket) {
+  if (bucket && (bucket.sent != null || bucket.replies != null) && bucket.requests == null) {
+    return `${bucket.sent || 0} messages sent · ${bucket.replies || 0} replies received`;
+  }
   if (!bucket) return "0 requests";
   const input = bucket.inputUnavailable && !bucket.inputTokens
     ? "input tokens unavailable"
@@ -518,6 +533,18 @@ async function renderAi() {
   const hint = aiInfo.hints?.[aiProvider];
   const usage = aiInfo.usage?.[aiProvider] || {};
   const history = (aiInfo.history || []).filter((m) => m.provider === aiProvider);
+  const jarvisInfo = aiInfo.jarvis || {};
+  const jarvisSelected = aiProvider === "jarvis";
+  jarvisWaiting = jarvisSelected && !!jarvisInfo.waiting;
+  const subtitle = jarvisSelected
+    ? "Jarvis (Grok Bot) · no provider API key"
+    : `${current?.name || ""} · ${current?.vendor || ""} · ${(aiInfo.models && aiInfo.models[aiProvider]) || current?.model || ""}`;
+  const need = jarvisSelected
+    ? (jarvisInfo.configured ? "" : `<div class="ai-need">Jarvis isn't connected yet</div>`)
+    : (hint ? "" : `<div class="ai-need">${escapeHtml(current?.name || "This assistant")} needs an API key. Add it in Settings. Taher does not use a shared key.</div>`);
+  const thinking = jarvisSelected && (aiBusy || jarvisWaiting)
+    ? `<div class="ai-msg assistant"><b>Jarvis (Grok Bot)</b><span>${jarvisInfo.timedOut ? "Jarvis hasn't replied yet" : "Jarvis is thinking…"}</span></div>`
+    : "";
   scrim.style.placeItems = "start center";
   scrim.innerHTML = `
     <div class="sheet ai-panel">
@@ -527,20 +554,22 @@ async function renderAi() {
           ${providers.map((p) => `<button class="chip ${p.id === aiProvider ? "on" : ""}" data-ai-pick="${p.id}" type="button">${escapeHtml(p.name)}</button>`).join("")}
         </div>
       </div>
-      <div class="date">${escapeHtml(current?.name || "")} · ${escapeHtml(current?.vendor || "")} · ${escapeHtml((aiInfo.models && aiInfo.models[aiProvider]) || current?.model || "")}</div>
+      <div class="date">${escapeHtml(subtitle)}</div>
       <div class="ai-usage">
         <div><b>Today</b><span>${escapeHtml(usageLine(usage.today))}</span></div>
         <div><b>This month</b><span>${escapeHtml(usageLine(usage.month))}</span></div>
       </div>
-      <div class="date">Counts come from this PC’s requests. They are not the provider’s billing total.</div>
-      ${hint ? "" : `<div class="ai-need">${escapeHtml(current?.name || "This assistant")} needs an API key. Add it in Settings. Taher does not use a shared key.</div>`}
+      <div class="date">${jarvisSelected ? "Counts are messages sent to Jarvis and replies received on this PC." : "Counts come from this PC’s requests. They are not the provider’s billing total."}</div>
+      ${need}
       ${aiError ? `<div class="ai-need">${escapeHtml(aiError)}</div>` : ""}
       <div class="ai-log">
-        ${history.map((m) => `<div class="ai-msg ${m.role}"><b>${m.role === "user" ? "You" : escapeHtml(current?.name || "AI")}</b><span>${escapeHtml(m.text)}</span></div>`).join("") || `<div class="date">Ask something. Replies stay in a short local history.</div>`}
+        ${history.map((m) => `<div class="ai-msg ${m.role}"><b>${m.role === "user" ? "You" : escapeHtml(current?.name || "AI")}</b><span>${escapeHtml(m.text)}</span></div>`).join("") || (jarvisOutgoing ? "" : `<div class="date">Ask something. Replies stay in a short local history.</div>`)}
+        ${jarvisOutgoing && !history.some((m) => m.role === "user" && m.text === jarvisOutgoing) ? `<div class="ai-msg user"><b>You</b><span>${escapeHtml(jarvisOutgoing)}</span></div>` : ""}
+        ${thinking}
       </div>
       <textarea class="ai-prompt" id="ai-prompt" placeholder="Ask ${escapeHtml(current?.name || "the assistant")}">${escapeHtml(aiDraft)}</textarea>
       <div class="choice">
-        <button class="chip on" id="ai-send" type="button">${aiBusy ? "Sending…" : "Send"}</button>
+        <button class="chip on" id="ai-send" type="button">${aiBusy ? (jarvisSelected ? "Jarvis is thinking…" : "Sending…") : "Send"}</button>
         <button class="chip" id="ai-clear" type="button">Clear history</button>
         <button class="chip" id="ai-settings" type="button">Settings</button>
       </div>
@@ -558,23 +587,40 @@ async function sendAi() {
   if (!text || aiBusy) return;
   aiBusy = true;
   aiError = "";
-  aiDraft = text;
+  aiDraft = aiProvider === "jarvis" ? "" : text;
+  if (aiProvider === "jarvis") {
+    jarvisWaiting = true;
+    jarvisOutgoing = text;
+  }
   await renderAi();
   const result = await window.taher.aiChat({ provider: aiProvider, prompt: text });
   aiBusy = false;
+  jarvisOutgoing = "";
   if (!result.ok) {
     aiError = result.error || "The assistant could not answer.";
+    jarvisWaiting = false;
+    aiDraft = text;
     await renderAi();
     return;
   }
   aiDraft = "";
+  jarvisWaiting = !!result.pending;
   await renderAi();
 }
 
 async function openSettings() {
   const info = await window.taher.aiStatus();
   const widgetHints = await window.taher.widgetHints();
-  state = { ...state, aiHints: info.hints || {}, aiProvider: info.defaultProvider || state.aiProvider, widgetHints };
+  state = {
+    ...state,
+    aiHints: info.hints || {},
+    aiProvider: info.defaultProvider || state.aiProvider,
+    widgetHints,
+    jarvisWebhookUrl: info.jarvis?.webhookUrl || state.jarvisWebhookUrl || "",
+    jarvisInboxUrl: info.jarvis?.inboxUrl || state.jarvisInboxUrl || "",
+    jarvisSenderHint: info.jarvis?.senderHint || "",
+    jarvisInboxHint: info.jarvis?.inboxHint || ""
+  };
   applyTheme();
   renderSettings();
 }
@@ -588,6 +634,9 @@ async function boot() {
     state = { ...state, ...next };
     applyPalette(next.palette);
     applyTheme();
+  });
+  window.taher.on("jarvis", async () => {
+    if (mode === "ai") await renderAi();
   });
   const appRes = await window.taher.command("apps");
   apps = appRes.apps || [];
@@ -657,6 +706,12 @@ scrim.addEventListener("click", async (e) => {
   if (aiDefault) {
     state.aiProvider = aiDefault.dataset.aiDefault;
     await window.taher.saveState({ aiProvider: state.aiProvider });
+    await openSettings();
+    return;
+  }
+  const jarvisClear = e.target.closest("[data-jarvis-clear]");
+  if (jarvisClear) {
+    await window.taher.jarvisClearSecret(jarvisClear.dataset.jarvisClear);
     await openSettings();
     return;
   }
@@ -742,6 +797,23 @@ scrim.addEventListener("change", async (e) => {
     const next = e.target.value.trim() || "Control+Space";
     state = { ...state, spotlightShortcut: next };
     await window.taher.saveState({ spotlightShortcut: next });
+  }
+  if (e.target.classList?.contains("jarvis-secret")) {
+    const value = e.target.value.trim();
+    if (value) await window.taher.jarvisSaveSecret(e.target.dataset.jarvisSecret, value);
+    e.target.value = "";
+    await openSettings();
+    return;
+  }
+  if (e.target.id === "jarvis-webhook") {
+    state.jarvisWebhookUrl = e.target.value.trim();
+    await window.taher.saveState({ jarvisWebhookUrl: state.jarvisWebhookUrl });
+    return;
+  }
+  if (e.target.id === "jarvis-inbox") {
+    state.jarvisInboxUrl = e.target.value.trim();
+    await window.taher.saveState({ jarvisInboxUrl: state.jarvisInboxUrl });
+    return;
   }
   if (e.target.classList?.contains("ai-key")) {
     const key = e.target.value.trim();

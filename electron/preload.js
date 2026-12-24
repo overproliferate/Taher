@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld("taher", {
   aiSaveKey: (provider, key) => ipcRenderer.invoke("ai-save-key", { provider, key }),
   aiClearKey: (provider) => ipcRenderer.invoke("ai-clear-key", provider),
   aiChat: (payload) => ipcRenderer.invoke("ai-chat", payload || {}),
+  jarvisSaveSecret: (name, value) => ipcRenderer.invoke("jarvis-save-secret", { name, value }),
+  jarvisClearSecret: (name) => ipcRenderer.invoke("jarvis-clear-secret", name),
   aiClearHistory: () => ipcRenderer.invoke("ai-clear-history"),
   setIgnore: (ignore) => ipcRenderer.send("set-ignore", ignore),
   setExpanded: (expanded) => ipcRenderer.send("set-expanded", expanded),
@@ -40,7 +42,7 @@ contextBridge.exposeInMainWorld("taher", {
   panelReady: () => ipcRenderer.send("panel-ready"),
   quit: () => ipcRenderer.send("quit"),
   on: (channel, fn) => {
-    const allowed = ["state", "helper-event", "panel", "tick", "pill-message", "close-widget", "notification"];
+    const allowed = ["state", "helper-event", "panel", "tick", "pill-message", "close-widget", "notification", "jarvis"];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, data) => fn(data));
   }

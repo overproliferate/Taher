@@ -10,7 +10,7 @@
     "publish-helper": "dotnet publish helper/Taher.Helper/Taher.Helper.csproj -c Release -o resources/helper && dotnet publish helper/Taher.Restore/Taher.Restore.csproj -c Release -o resources/helper",
     "build-identity": "bash scripts/build-identity.sh",
     "dist": "npm run publish-helper && npm run build-identity && electron-builder --win nsis portable --x64",
-    "test": "node --test test/ai.test.js test/agent.test.js test/viewer.test.js test/widgets.test.js test/startup.test.js test/notifications.test.js test/layout.test.js"
+    "test": "node --test test/ai.test.js test/jarvis.test.js test/agent.test.js test/viewer.test.js test/widgets.test.js test/startup.test.js test/notifications.test.js test/layout.test.js"
   },
   "build": {
     "appId": "app.taher.desktop",

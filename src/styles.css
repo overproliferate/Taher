@@ -850,6 +850,11 @@ body.theme-light .mark-on-light { display: block; }
   margin-bottom: 8px;
 }
 .ai-key { margin-top: 6px; font-size: 14px; }
+.jarvis-connection label.date,
+.jarvis-connection .chip { display: block; width: fit-content; }
+.jarvis-connection label.date { width: 100%; }
+.jarvis-connection .search { display: block; margin-top: 4px; }
+.jarvis-connection .chip { margin: 6px 0 8px; }
 .wallpapers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .wallpapers button {
   border: 1px solid var(--line);

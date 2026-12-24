@@ -434,7 +434,13 @@ function previewMedia(next) {
 
 async function refreshLive() {
   stats = await window.taher.command("stats");
-  if (window.TaherWidgetView) await window.TaherWidgetView.refreshLocal();
+  if (window.TaherWidgetView) {
+    await window.TaherWidgetView.refreshLocal();
+    const ids = [...(state.widgetsLeft || []), ...(state.widgetsRight || [])];
+    if (ids.some((id) => id === "weather" || String(id).startsWith("weather"))) {
+      await window.TaherWidgetView.ensurePublic("weather", state);
+    }
+  }
   media = previewMedia(await window.taher.command("media"));
   renderWidgets();
   renderPill();

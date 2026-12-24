@@ -1,5 +1,6 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, globalShortcut, shell, safeStorage, powerSaveBlocker } = require("electron");
 const ai = require("./ai");
+const jarvis = require("./jarvis");
 const crypto = require("crypto");
 const { createAgentServer, HOST } = require("./agent");
 const { allowedDesktopUrl, desktopUrlForMode } = require("./viewer");
@@ -51,6 +52,8 @@ const defaultState = () => ({
   searchFolders: ["Desktop", "Documents", "Downloads", "Pictures"],
   aiProvider: "grok",
   aiModels: {},
+  jarvisWebhookUrl: "",
+  jarvisInboxUrl: "",
   aiInterface: true,
   desktopUrl: "",
   todos: [
@@ -506,7 +509,8 @@ function aiStatus() {
     hints: record.hints || {},
     encrypted: !!record.encrypted && safeStorage.isEncryptionAvailable(),
     usage: ai.summarizeUsage(events),
-    history: readJson(historyPath(), [])
+    history: readJson(historyPath(), []),
+    jarvis: jarvisPublicStatus()
   };
 }
 
@@ -524,13 +528,230 @@ function recordUsage(provider, parsed) {
 function appendHistory(entry) {
   const history = readJson(historyPath(), []);
   history.push(entry);
-  writeJson(historyPath(), history.slice(-24));
+  writeJson(historyPath(), history.slice(-80));
+}
+
+function jarvisKeyPath() { return path.join(aiDir(), "jarvis-keys.json"); }
+function jarvisInboxPath() { return path.join(aiDir(), "jarvis-inbox.json"); }
+
+function loadJarvisKeys() {
+  return readJson(jarvisKeyPath(), { encrypted: false, keys: {}, hints: {} });
+}
+
+function readJarvisSecret(name) {
+  const record = loadJarvisKeys();
+  const stored = record.keys?.[name];
+  if (!stored) return "";
+  try {
+    const buf = Buffer.from(stored, "base64");
+    if (record.encrypted && safeStorage.isEncryptionAvailable()) return safeStorage.decryptString(buf);
+    if (!record.encrypted) return buf.toString("utf8");
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function saveJarvisSecret(name, value) {
+  if (name !== "senderKey" && name !== "inboxToken") return { ok: false };
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return { ok: false };
+  const record = loadJarvisKeys();
+  if (safeStorage.isEncryptionAvailable()) {
+    record.encrypted = true;
+    record.keys[name] = safeStorage.encryptString(trimmed).toString("base64");
+  } else {
+    record.encrypted = false;
+    record.keys[name] = Buffer.from(trimmed, "utf8").toString("base64");
+  }
+  record.hints[name] = jarvis.maskHint(trimmed);
+  writeJson(jarvisKeyPath(), record);
+  return { ok: true, hint: record.hints[name] };
+}
+
+function clearJarvisSecret(name) {
+  const record = loadJarvisKeys();
+  delete record.keys[name];
+  delete record.hints[name];
+  writeJson(jarvisKeyPath(), record);
+  return { ok: true };
+}
+
+function jarvisConnection() {
+  return {
+    webhookUrl: state?.jarvisWebhookUrl || "",
+    inboxUrl: state?.jarvisInboxUrl || "",
+    senderKey: readJarvisSecret("senderKey"),
+    inboxToken: readJarvisSecret("inboxToken")
+  };
+}
+
+function jarvisPublicStatus() {
+  const record = loadJarvisKeys();
+  const connection = jarvis.jarvisConnectionState(jarvisConnection());
+  const inbox = readJson(jarvisInboxPath(), { lastSeq: 0, pending: [] });
+  const pending = Array.isArray(inbox.pending) ? inbox.pending : [];
+  return {
+    configured: connection.configured,
+    message: connection.message,
+    webhookUrl: state?.jarvisWebhookUrl || "",
+    inboxUrl: state?.jarvisInboxUrl || "",
+    senderHint: record.hints?.senderKey || "",
+    inboxHint: record.hints?.inboxToken || "",
+    waiting: pending.length > 0,
+    timedOut: pending.some((item) => item.timedOut)
+  };
+}
+
+function redactJarvis(text) {
+  let out = String(text || "");
+  for (const secret of [readJarvisSecret("senderKey"), readJarvisSecret("inboxToken")]) {
+    if (secret) out = out.split(secret).join("••••");
+  }
+  return out;
+}
+
+function notifyJarvis(payload) {
+  if (panelWin && !panelWin.isDestroyed()) panelWin.webContents.send("jarvis", payload);
+}
+
+let jarvisTimer = null;
+let jarvisPolling = false;
+
+function saveJarvisInbox(inbox) {
+  writeJson(jarvisInboxPath(), {
+    lastSeq: Number(inbox.lastSeq) || 0,
+    pending: Array.isArray(inbox.pending) ? inbox.pending : []
+  });
+}
+
+function startJarvisPoll() {
+  if (jarvisTimer) return;
+  jarvisTimer = setInterval(() => { pollJarvis().catch(() => {}); }, 2000);
+  pollJarvis().catch(() => {});
+}
+
+function stopJarvisPollIfIdle() {
+  const inbox = readJson(jarvisInboxPath(), { pending: [] });
+  if ((inbox.pending || []).length) return;
+  if (jarvisTimer) clearInterval(jarvisTimer);
+  jarvisTimer = null;
+}
+
+async function pollJarvis() {
+  if (jarvisPolling) return;
+  const connection = jarvis.jarvisConnectionState(jarvisConnection());
+  const inbox = readJson(jarvisInboxPath(), { lastSeq: 0, pending: [] });
+  if (!connection.configured || !(inbox.pending || []).length) {
+    stopJarvisPollIfIdle();
+    return;
+  }
+  jarvisPolling = true;
+  try {
+    const now = Date.now();
+    let timedOut = false;
+    for (const item of inbox.pending) {
+      if (!item.timedOut && now - Date.parse(item.sentAt) >= 5 * 60 * 1000) {
+        item.timedOut = true;
+        timedOut = true;
+      }
+    }
+    if (timedOut) {
+      saveJarvisInbox(inbox);
+      notifyJarvis({ type: "timeout" });
+    }
+    const token = readJarvisSecret("inboxToken");
+    let response;
+    try {
+      response = await fetch(jarvis.repliesUrl(connection.inboxUrl, inbox.lastSeq || 0), {
+        headers: { authorization: `Bearer ${token}` }
+      });
+    } catch {
+      return;
+    }
+    if (!response.ok) return;
+    let payload = null;
+    try { payload = await response.json(); } catch { return; }
+    const matched = jarvis.matchReplies({
+      pendingIds: inbox.pending.map((item) => item.id),
+      lastSeq: inbox.lastSeq || 0,
+      replies: payload
+    });
+    for (const reply of matched.accepted) {
+      appendHistory({ provider: "jarvis", role: "assistant", text: reply.text, at: new Date().toISOString(), id: reply.id });
+      const events = readJson(usagePath(), []);
+      events.push({ provider: "jarvis", kind: "reply", at: new Date().toISOString() });
+      writeJson(usagePath(), events.slice(-2000));
+    }
+    const still = new Set(matched.pendingIds);
+    saveJarvisInbox({
+      lastSeq: matched.lastSeq,
+      pending: inbox.pending.filter((item) => still.has(item.id))
+    });
+    if (matched.accepted.length) notifyJarvis({ type: "reply" });
+    stopJarvisPollIfIdle();
+  } finally {
+    jarvisPolling = false;
+  }
+}
+
+async function sendJarvis(prompt) {
+  const connection = jarvis.jarvisConnectionState(jarvisConnection());
+  if (!connection.configured) {
+    return { ok: false, notConnected: true, error: jarvis.NOT_CONNECTED };
+  }
+  const id = crypto.randomUUID();
+  const sentAt = new Date().toISOString();
+  const history = readJson(historyPath(), []).filter((m) => m.provider === "jarvis");
+  appendHistory({ provider: "jarvis", role: "user", text: prompt, at: sentAt, id });
+  const events = readJson(usagePath(), []);
+  events.push({ provider: "jarvis", kind: "sent", at: sentAt });
+  writeJson(usagePath(), events.slice(-2000));
+  notifyJarvis({ type: "sent", id });
+
+  const req = jarvis.buildJarvisPost({
+    webhookUrl: state.jarvisWebhookUrl,
+    senderKey: readJarvisSecret("senderKey"),
+    id,
+    text: prompt,
+    history,
+    sentAt
+  });
+  let response;
+  try {
+    response = await fetch(req.url, {
+      method: "POST",
+      headers: req.headers,
+      body: JSON.stringify(req.body)
+    });
+  } catch {
+    return { ok: false, error: "Could not reach the Jarvis webhook.", history: readJson(historyPath(), []) };
+  }
+  if (!response.ok) {
+    let detail = "";
+    try { detail = (await response.text()).slice(0, 180); } catch { detail = ""; }
+    const error = redactJarvis(detail ? `Jarvis webhook returned ${response.status}: ${detail}` : `Jarvis webhook returned ${response.status}`);
+    return { ok: false, error, history: readJson(historyPath(), []) };
+  }
+  const inbox = readJson(jarvisInboxPath(), { lastSeq: 0, pending: [] });
+  inbox.pending = [...(inbox.pending || []), { id, sentAt, timedOut: false }];
+  saveJarvisInbox(inbox);
+  startJarvisPoll();
+  return {
+    ok: true,
+    pending: true,
+    id,
+    history: readJson(historyPath(), []),
+    usage: ai.summarizeUsage(readJson(usagePath(), []))
+  };
 }
 
 async function runAiChat(payload) {
-  const provider = ai.PROVIDERS[payload.provider] ? payload.provider : (state.aiProvider || "grok");
+  const requested = payload.provider || state.aiProvider || "grok";
   const prompt = String(payload.prompt || "").trim();
   if (!prompt) return { ok: false, error: "Type a prompt first." };
+  if (requested === "jarvis") return sendJarvis(prompt);
+  const provider = ai.PROVIDERS[requested] ? requested : (ai.PROVIDERS[state.aiProvider] ? state.aiProvider : "grok");
   const key = readProviderKey(provider);
   if (!key) {
     return { ok: false, needKey: true, error: `Add a ${ai.PROVIDERS[provider].name} API key in Settings.` };
@@ -1087,6 +1308,7 @@ if (!gotLock) {
 
 app.whenReady().then(async () => {
   loadState();
+  if ((readJson(jarvisInboxPath(), { pending: [] }).pending || []).length) startJarvisPoll();
   applyLoginItem();
   if (isWin && app.isPackaged) {
     const identity = registerIdentity({
@@ -1149,6 +1371,11 @@ app.whenReady().then(async () => {
       state.desktopUrl = allowedDesktopUrl(patch.desktopUrl);
       saveState();
     }
+    if (patch.jarvisWebhookUrl !== undefined || patch.jarvisInboxUrl !== undefined) {
+      state.jarvisWebhookUrl = String(state.jarvisWebhookUrl || "").trim();
+      state.jarvisInboxUrl = String(state.jarvisInboxUrl || "").trim();
+      saveState();
+    }
     if (patch.theme !== undefined) {
       state.theme = patch.theme === "light" ? "light" : "dark";
       saveState();
@@ -1193,6 +1420,8 @@ app.whenReady().then(async () => {
   ipcMain.handle("ai-save-key", (_e, payload) => saveProviderKey(payload?.provider, payload?.key));
   ipcMain.handle("ai-clear-key", (_e, provider) => clearProviderKey(provider));
   ipcMain.handle("ai-chat", async (_e, payload) => runAiChat(payload || {}));
+  ipcMain.handle("jarvis-save-secret", (_e, payload) => saveJarvisSecret(payload?.name, payload?.value));
+  ipcMain.handle("jarvis-clear-secret", (_e, name) => clearJarvisSecret(name));
   ipcMain.handle("ai-clear-history", () => {
     writeJson(historyPath(), []);
     return { ok: true, history: [] };
