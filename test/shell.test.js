@@ -23,7 +23,13 @@ test("Taher reserves the screen edge with an appbar and re-hides a taskbar that 
   const manifest = fs.readFileSync(path.join(__dirname, "..", "helper", "Taher.Helper", "app.manifest"), "utf8");
   assert.match(manifest, /PerMonitorV2/);
   assert.match(helper, /WindowInset\.Apply/);
+  assert.match(helper, /WindowInset\.Remaximize/);
+  assert.match(helper, /Do not maximize again/);
   assert.match(helper, /SHGetFileInfo/);
+  assert.match(helper, /QueryFullProcessImageName/);
+  const insetStart = helper.indexOf("private static void Inset(");
+  const inset = helper.slice(insetStart, helper.indexOf("private static bool TryFrame", insetStart));
+  assert.equal(inset.includes("ShowWindow(hwnd, 3)"), false);
   assert.match(helper, /SendMessage\(_hwnd, WmReserve/);
 });
 

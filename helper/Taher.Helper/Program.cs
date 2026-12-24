@@ -304,6 +304,9 @@ internal static class Program
             var rect = new Rect();
             SystemParametersInfo(SpiGetWorkArea, 0, ref rect, 0);
         }
+        // Maximize only after the work area is back. Doing it earlier would
+        // snap the window to the still-reserved edge.
+        WindowInset.Remaximize();
     }
 
     private static void LoadSavedWorkArea()
@@ -763,12 +766,8 @@ internal static class WindowList
             Icon? owned = null;
             if (handle == IntPtr.Zero)
             {
-                try
-                {
-                    var path = Process.GetProcessById((int)pid).MainModule?.FileName;
-                    if (!string.IsNullOrWhiteSpace(path)) owned = ShellIcon(path) ?? Icon.ExtractAssociatedIcon(path);
-                }
-                catch { }
+                var path = ProcessImage(pid);
+                if (!string.IsNullOrWhiteSpace(path)) owned = ShellIcon(path) ?? Icon.ExtractAssociatedIcon(path);
             }
             // Icon.FromHandle does not own the window icon. Disposing it would destroy that icon.
             var borrowed = owned == null && handle != IntPtr.Zero ? Icon.FromHandle(handle) : null;
@@ -783,6 +782,32 @@ internal static class WindowList
         catch
         {
             return null;
+        }
+    }
+
+    private static string? ProcessImage(uint pid)
+    {
+        try
+        {
+            var path = Process.GetProcessById((int)pid).MainModule?.FileName;
+            if (!string.IsNullOrWhiteSpace(path)) return path;
+        }
+        catch
+        {
+            // Some processes deny MainModule. Query the image path instead.
+        }
+        var handle = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (handle == IntPtr.Zero) return null;
+        try
+        {
+            var size = 1024;
+            var sb = new StringBuilder(size);
+            if (!QueryFullProcessImageName(handle, 0, sb, ref size)) return null;
+            return sb.ToString();
+        }
+        finally
+        {
+            CloseHandle(handle);
         }
     }
 
@@ -808,6 +833,9 @@ internal static class WindowList
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr SHGetFileInfo(string pszPath, uint dwFileAttributes, ref ShFileInfo psfi, uint cbFileInfo, uint uFlags);
     [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr hIcon);
+    [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
 
     private static bool LooksBlank(Bitmap bmp)
     {
@@ -1488,6 +1516,7 @@ internal static class WindowInset
     private static bool _busy;
     private static bool _active;
     private static readonly Dictionary<long, Rect> Moved = new();
+    private static readonly HashSet<long> WasZoomed = new();
     internal static string Edge = "top";
     internal static int Height = 86;
 
@@ -1520,6 +1549,16 @@ internal static class WindowInset
         Moved.Clear();
     }
 
+    public static void Remaximize()
+    {
+        foreach (var key in WasZoomed)
+        {
+            var hwnd = new IntPtr(key);
+            if (IsWindow(hwnd)) ShowWindow(hwnd, 3);
+        }
+        WasZoomed.Clear();
+    }
+
     private static void OnEvent(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
         if (!_active || hwnd == IntPtr.Zero || idObject != 0) return;
@@ -1548,29 +1587,43 @@ internal static class WindowInset
         try
         {
             if (!GetWindowRect(hwnd, out var rect)) return;
-            if (!Moved.ContainsKey(hwnd.ToInt64())) Moved[hwnd.ToInt64()] = rect;
-            if (zoomed) ShowWindow(hwnd, 9);
-            if (!GetWindowRect(hwnd, out rect)) return;
+            var key = hwnd.ToInt64();
+            if (!Moved.ContainsKey(key)) Moved[key] = rect;
+            if (zoomed)
+            {
+                WasZoomed.Add(key);
+                // A maximized window ignores SetWindowPos. Restore it, then size
+                // it into the free area. Do not maximize again: Windows 11
+                // maximizes to the work area, and that area stays full-screen
+                // when the taskbar is hidden and Explorer skips the appbar.
+                ShowWindow(hwnd, 9);
+            }
             if (Edge == "bottom")
             {
-                var top = Math.Max(0, rect.Top);
-                var height = Math.Max(120, screenH - Height - top);
-                SetWindowPos(hwnd, IntPtr.Zero, Math.Max(0, rect.Left), top, Math.Max(200, rect.Right - rect.Left), height, 0x0014);
+                if (zoomed)
+                {
+                    SetWindowPos(hwnd, IntPtr.Zero, 0, 0, screenW, Math.Max(120, screenH - Height), 0x0014);
+                }
+                else
+                {
+                    if (!GetWindowRect(hwnd, out rect)) return;
+                    var top = Math.Max(0, rect.Top);
+                    var height = Math.Min(rect.Bottom - rect.Top, Math.Max(120, screenH - Height - top));
+                    SetWindowPos(hwnd, IntPtr.Zero, Math.Max(0, rect.Left), top, Math.Max(200, rect.Right - rect.Left), height, 0x0014);
+                }
+            }
+            else if (zoomed)
+            {
+                SetWindowPos(hwnd, IntPtr.Zero, 0, Height, screenW, Math.Max(120, screenH - Height), 0x0014);
             }
             else
             {
-                SetWindowPos(hwnd, IntPtr.Zero, Math.Max(0, rect.Left), Height, Math.Max(200, rect.Right - rect.Left), Math.Max(120, screenH - Height), 0x0014);
-            }
-            if (zoomed) ShowWindow(hwnd, 3);
-            if (TryFrame(hwnd, out var after) && Edge != "bottom" && after.Top < Height - 1)
-            {
-                ShowWindow(hwnd, 9);
-                SetWindowPos(hwnd, IntPtr.Zero, 0, Height, screenW, screenH - Height, 0x0014);
-            }
-            else if (TryFrame(hwnd, out after) && Edge == "bottom" && after.Bottom > screenH - Height + 1)
-            {
-                ShowWindow(hwnd, 9);
-                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, screenW, screenH - Height, 0x0014);
+                if (!GetWindowRect(hwnd, out rect)) return;
+                var top = Math.Max(Height, rect.Top);
+                var width = Math.Max(200, rect.Right - rect.Left);
+                var height = Math.Max(120, rect.Bottom - rect.Top);
+                if (top + height > screenH) height = Math.Max(120, screenH - top);
+                SetWindowPos(hwnd, IntPtr.Zero, Math.Max(0, rect.Left), top, width, height, 0x0014);
             }
         }
         finally

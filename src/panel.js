@@ -103,16 +103,16 @@ function spotLocalResults() {
   const q = query.trim().toLowerCase();
   const out = [];
   const math = parseMath(query);
-  if (math != null) out.push({ kind: "math", name: String(Math.round(math * 1000) / 1000), detail: "Calculator" });
+  if (math != null) out.push({ kind: "math", name: String(Math.round(math * 1000) / 1000), detail: "Calculator", icon: apps.find((a) => /calc/i.test(a.name))?.icon });
   const units = parseUnits(query);
   if (units) out.push({ kind: "units", name: units, detail: "Conversion" });
   const cmd = parseCommand(query);
   if (cmd) out.push({ kind: cmd.kind, name: cmd.label, detail: "Command", ms: cmd.ms });
   const pool = [
-    { kind: "ai", name: q ? `Ask AI: ${query.trim()}` : "Open AI", detail: "AI", prompt: query.trim() },
     ...apps.map((a) => ({ kind: "app", name: a.name, detail: "App", target: a.target, icon: a.icon })),
     ...settingsPages.map((s) => ({ kind: "setting", name: s.name, detail: "Setting", target: s.target })),
-    { kind: "setting", name: "Taher settings", detail: "Taher", target: "taher-settings" }
+    { kind: "setting", name: "Taher settings", detail: "Taher", target: "taher-settings" },
+    { kind: "ai", name: q ? `Ask AI: ${query.trim()}` : "Open AI", detail: "AI", prompt: query.trim() }
   ];
   for (const item of pool) {
     if (!q || item.name.toLowerCase().includes(q)) out.push(item);
@@ -131,6 +131,7 @@ function spotGroup(item) {
 
 function spotIcon(item) {
   if (item.icon) return `<img class="spot-icon" alt="" src="${escapeHtml(item.icon)}" />`;
+  if (item.kind === "ai") return `<span class="spot-icon spot-ai" aria-hidden="true">✦</span>`;
   const letter = String(item.name || "?").trim()[0] || "?";
   return `<span class="spot-icon">${escapeHtml(letter.toUpperCase())}</span>`;
 }
@@ -141,10 +142,13 @@ function spotPreviewHtml(item, preview) {
   }
   if (!item) return `<div class="date">Select a result to preview it.</div>`;
   if (item.kind === "math" || item.kind === "units") {
-    return `<div class="spot-calc"><span>${escapeHtml(query.trim())}</span><b>${escapeHtml(item.name)}</b></div><span>Calculator</span>`;
+    return `<div class="spot-calc"><span>${escapeHtml(query.trim())}</span><b>${escapeHtml(item.name)}</b><span>Press Enter to copy</span></div>`;
   }
   if (item.kind === "app") {
     return `${spotIcon(item)}<b>${escapeHtml(item.name)}</b><span>Application</span><span>Press Enter to open</span>`;
+  }
+  if (item.kind === "ai") {
+    return `<b>${escapeHtml(item.name)}</b><span>Ask the selected assistant</span><span>Press Enter to send</span>`;
   }
   if (item.kind === "setting") {
     return `<div class="spot-file">⚙</div><b>${escapeHtml(item.name)}</b><span>Setting</span>`;
@@ -207,7 +211,8 @@ async function refreshSpotlight() {
   }));
   spotSource = found.source || "scan";
   spotResults = [...local, ...files].slice(0, 12);
-  selected = Math.min(selected, Math.max(0, spotResults.length - 1));
+  const calc = spotResults.findIndex((item) => item.kind === "math" || item.kind === "units");
+  selected = calc >= 0 ? calc : Math.min(selected, Math.max(0, spotResults.length - 1));
   await updateSpotPreview();
   if (seq !== spotSeq || mode !== "spotlight") return;
   renderSpotlight();

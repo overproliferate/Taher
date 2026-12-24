@@ -44,6 +44,13 @@ test("the reserved bar height follows display scaling", () => {
   assert.match(main, /reservedBarHeight/);
 });
 
+test("the Linux preview tray uses drawn app marks instead of letter tiles", () => {
+  const main = fs.readFileSync(path.join(__dirname, "..", "electron", "main.js"), "utf8");
+  assert.match(main, /sampleIcon\("notepad"\)/);
+  assert.equal(main.includes('icon("#3b82f6", "N")'), false);
+  assert.equal(main.includes(">N</text>"), false);
+});
+
 test("account hover panels use a short not-connected message", () => {
   assert.equal(widgetView.includes("does not invent account figures"), false);
   assert.equal(widgetView.includes("shown only as a short hint"), false);

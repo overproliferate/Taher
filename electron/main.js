@@ -911,8 +911,21 @@ async function syncAgentServer() {
 
 const previewControls = { volume: 0.38, muted: false, brightness: 70, wifi: true, bluetooth: true, dnd: false, night: false };
 
-function sampleIcon(fill, mark) {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="7" fill="${fill}"/><text x="16" y="22" text-anchor="middle" font-size="16" font-family="Segoe UI, sans-serif" fill="#fff">${mark}</text></svg>`;
+function sampleIcon(kind) {
+  // Linux cannot read Windows window icons. These drawn marks stand in for the
+  // preview only. The Windows helper sends the real window or exe icon.
+  const marks = {
+    notepad: `<rect x="7" y="4" width="18" height="24" rx="2" fill="#f8fafc"/><path d="M11 11h10M11 16h10M11 21h7" stroke="#64748b" stroke-width="1.6" stroke-linecap="round"/>`,
+    explorer: `<path d="M4 12h9l2 3h13v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V12z" fill="#f5c451"/><path d="M4 10a2 2 0 0 1 2-2h6l2 2H6a2 2 0 0 0-2 2z" fill="#ffe08a"/>`,
+    browser: `<circle cx="16" cy="16" r="11" fill="#dbeafe"/><circle cx="16" cy="16" r="11" fill="none" stroke="#1d4ed8" stroke-width="1.5"/><path d="M5 16h22M16 5c3.4 3.4 3.4 18.6 0 22M16 5c-3.4 3.4-3.4 18.6 0 22" stroke="#1d4ed8" stroke-width="1.4" fill="none"/>`,
+    terminal: `<rect x="4" y="6" width="24" height="20" rx="3" fill="#0f172a"/><path d="M9 13l4 3-4 3M15 20h8" stroke="#86efac" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`,
+    code: `<rect x="4" y="5" width="24" height="22" rx="3" fill="#1e3a8a"/><path d="M13 12l-4 4 4 4M19 12l4 4-4 4" stroke="#bfdbfe" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`,
+    calc: `<rect x="7" y="4" width="18" height="24" rx="3" fill="#e2e8f0"/><rect x="10" y="7" width="12" height="5" rx="1" fill="#334155"/><path d="M11 17h3M18 17h3M11 22h3M18 22h3" stroke="#334155" stroke-width="1.8" stroke-linecap="round"/>`,
+    mail: `<rect x="4" y="8" width="24" height="16" rx="2" fill="#eff6ff"/><path d="M5 10l11 8 11-8" stroke="#2563eb" stroke-width="1.8" fill="none" stroke-linecap="round"/>`,
+    settings: `<circle cx="16" cy="16" r="4" fill="#e5e7eb"/><path d="M16 5v3M16 24v3M5 16h3M24 16h3M8 8l2 2M22 22l2 2M24 8l-2 2M10 22l-2 2" stroke="#e5e7eb" stroke-width="2" stroke-linecap="round"/>`
+  };
+  const fill = { notepad: "#3b82f6", explorer: "#d97706", browser: "#0ea5e9", terminal: "#1d4ed8", code: "#2563eb", calc: "#64748b", mail: "#60a5fa", settings: "#475569" }[kind] || "#334155";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="7" fill="${fill}"/>${marks[kind] || ""}</svg>`;
   return "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
 }
 
@@ -944,28 +957,27 @@ async function mockHelper(cmd, payload = {}) {
     return { ok: true, state: { wifi: previewControls.wifi, bluetooth: previewControls.bluetooth, dnd: previewControls.dnd, night: previewControls.night, detail: "" } };
   }
   if (cmd === "windows") {
-    const icon = sampleIcon;
     return {
       sample: true,
       windows: [
-        { hwnd: "1", title: "Project notes", process: "notepad", sample: true, foreground: true, icon: icon("#3b82f6", "N") },
-        { hwnd: "2", title: "Downloads", process: "explorer", sample: true, icon: icon("#d97706", "E") },
-        { hwnd: "3", title: "Starry Night reference", process: "msedge", sample: true, icon: icon("#0ea5e9", "B") },
-        { hwnd: "4", title: "Windows PowerShell", process: "powershell", sample: true, icon: icon("#1d4ed8", "P") },
-        { hwnd: "5", title: "Taher — bar.js", process: "code", sample: true, icon: icon("#2563eb", "C") }
+        { hwnd: "1", title: "Project notes", process: "notepad", sample: true, foreground: true, icon: sampleIcon("notepad") },
+        { hwnd: "2", title: "Downloads", process: "explorer", sample: true, icon: sampleIcon("explorer") },
+        { hwnd: "3", title: "Starry Night reference", process: "msedge", sample: true, icon: sampleIcon("browser") },
+        { hwnd: "4", title: "Windows PowerShell", process: "powershell", sample: true, icon: sampleIcon("terminal") },
+        { hwnd: "5", title: "Taher — bar.js", process: "code", sample: true, icon: sampleIcon("code") }
       ]
     };
   }
   if (cmd === "apps") {
     return {
       apps: [
-        { name: "Notepad", target: "notepad", kind: "app", icon: sampleIcon("#3b82f6", "N") },
-        { name: "Calculator", target: "calc", kind: "app", icon: sampleIcon("#64748b", "=") },
-        { name: "File Explorer", target: "explorer", kind: "app", icon: sampleIcon("#d97706", "E") },
-        { name: "Microsoft Edge", target: "msedge", kind: "app", icon: sampleIcon("#0ea5e9", "B") },
-        { name: "Terminal", target: "wt", kind: "app", icon: sampleIcon("#1d4ed8", "P") },
-        { name: "Mail", target: "outlookmail:", kind: "app", icon: sampleIcon("#60a5fa", "M") },
-        { name: "Settings", target: "ms-settings:", kind: "app", icon: sampleIcon("#475569", "S") }
+        { name: "Notepad", target: "notepad", kind: "app", icon: sampleIcon("notepad") },
+        { name: "Calculator", target: "calc", kind: "app", icon: sampleIcon("calc") },
+        { name: "File Explorer", target: "explorer", kind: "app", icon: sampleIcon("explorer") },
+        { name: "Microsoft Edge", target: "msedge", kind: "app", icon: sampleIcon("browser") },
+        { name: "Terminal", target: "wt", kind: "app", icon: sampleIcon("terminal") },
+        { name: "Mail", target: "outlookmail:", kind: "app", icon: sampleIcon("mail") },
+        { name: "Settings", target: "ms-settings:", kind: "app", icon: sampleIcon("settings") }
       ]
     };
   }
@@ -995,9 +1007,21 @@ function placeBar() {
   const y = state.bar === "bottom" ? b.y + b.height - height : b.y;
   // Keep the bar inside the display so the end pills are not clipped at the screen edge.
   const width = Math.max(320, b.width);
-  barWin.setBounds({ x: b.x, y, width, height });
-  const placed = barWin.getBounds();
-  if (placed.width !== width || placed.x !== b.x) barWin.setBounds({ x: b.x, y, width, height });
+  const fit = () => {
+    barWin.setBounds({ x: b.x, y, width, height });
+    const placed = barWin.getBounds();
+    const overflow = (placed.x + placed.width) - (b.x + b.width);
+    const leftSpill = b.x - placed.x;
+    if (overflow > 0 || leftSpill > 0 || placed.width > b.width) {
+      barWin.setBounds({
+        x: b.x,
+        y,
+        width: Math.max(320, b.width - Math.max(0, overflow) - Math.max(0, leftSpill)),
+        height
+      });
+    }
+  };
+  fit();
   reserveLinuxEdge();
 }
 

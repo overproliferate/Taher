@@ -838,17 +838,17 @@ body.theme-light .mark-on-light { display: block; }
 }
 .spot-preview .spot-icon { width: 72px; height: 72px; margin: 12px auto; }
 .spot-calc {
-  min-height: 140px;
+  min-height: 168px;
   border-radius: 16px;
   display: flex;
   flex-direction: column;
   justify-content: center;
   gap: 8px;
-  padding: 16px;
+  padding: 18px;
   background: rgba(255, 255, 255, 0.08);
 }
 .spot-calc span { color: rgba(247, 249, 252, 0.7); font-size: 16px; }
-.spot-calc b { font-size: 36px; font-weight: 700; }
+.spot-calc b { font-size: 48px; font-weight: 700; letter-spacing: -0.03em; }
 .widget-range { width: 100%; margin: 8px 0; }
 .toggle-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .pill.apps .app-letter { font-size: 13px; font-weight: 700; }
