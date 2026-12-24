@@ -1516,6 +1516,7 @@ internal static class WindowInset
     private static bool _busy;
     private static bool _active;
     private static readonly Dictionary<long, Rect> Moved = new();
+    private static readonly Dictionary<long, WindowPlacement> Placements = new();
     private static readonly HashSet<long> WasZoomed = new();
     internal static string Edge = "top";
     internal static int Height = 86;
@@ -1544,9 +1545,18 @@ internal static class WindowInset
             var hwnd = new IntPtr(pair.Key);
             if (!IsWindow(hwnd)) continue;
             var rect = pair.Value;
-            SetWindowPos(hwnd, IntPtr.Zero, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, 0x0014);
+            if (Placements.TryGetValue(pair.Key, out var placement))
+            {
+                placement.Length = Marshal.SizeOf<WindowPlacement>();
+                SetWindowPlacement(hwnd, ref placement);
+            }
+            else
+            {
+                SetWindowPos(hwnd, IntPtr.Zero, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, 0x0014);
+            }
         }
         Moved.Clear();
+        Placements.Clear();
     }
 
     public static void Remaximize()
@@ -1589,12 +1599,17 @@ internal static class WindowInset
             if (!GetWindowRect(hwnd, out var rect)) return;
             var key = hwnd.ToInt64();
             if (!Moved.ContainsKey(key)) Moved[key] = rect;
+            if (!Placements.ContainsKey(key))
+            {
+                var placement = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+                if (GetWindowPlacement(hwnd, ref placement)) Placements[key] = placement;
+            }
             if (zoomed)
             {
                 WasZoomed.Add(key);
-                // A maximized window ignores SetWindowPos. Restore it, then size
-                // it into the free area. Do not maximize again: Windows 11
-                // maximizes to the work area, and that area stays full-screen
+                // A maximized window ignores SetWindowPos. Restore it only long
+                // enough to size it into the free area. ShowWindow(SW_MAXIMIZE)
+                // would snap it back to the work area, which stays full-screen
                 // when the taskbar is hidden and Explorer skips the appbar.
                 ShowWindow(hwnd, 9);
             }
@@ -1625,10 +1640,39 @@ internal static class WindowInset
                 if (top + height > screenH) height = Math.Max(120, screenH - top);
                 SetWindowPos(hwnd, IntPtr.Zero, Math.Max(0, rect.Left), top, width, height, 0x0014);
             }
+            if (zoomed) KeepMaximized(hwnd, key);
         }
         finally
         {
             _busy = false;
+        }
+    }
+
+    private static void KeepMaximized(IntPtr hwnd, long key)
+    {
+        // Mark the window maximized again without asking Windows to recompute
+        // the maximized rectangle. The caption button then stays Restore, and
+        // dragging the title bar still restores and moves the window.
+        // Keep the pre-maximize rectangle so Restore returns to that size.
+        if (Placements.TryGetValue(key, out var saved))
+        {
+            var current = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+            if (GetWindowPlacement(hwnd, ref current))
+            {
+                current.Normal = saved.Normal;
+                SetWindowPlacement(hwnd, ref current);
+            }
+        }
+        var style = GetWindowLong(hwnd, -16);
+        SetWindowLong(hwnd, -16, style | 0x01000000); // WS_MAXIMIZE
+        var screenW = GetSystemMetrics(0);
+        var screenH = GetSystemMetrics(1);
+        if (Edge == "bottom") SetWindowPos(hwnd, IntPtr.Zero, 0, 0, screenW, Math.Max(120, screenH - Height), 0x0014);
+        else SetWindowPos(hwnd, IntPtr.Zero, 0, Height, screenW, Math.Max(120, screenH - Height), 0x0014);
+        if (TryFrame(hwnd, out var frame) && Edge != "bottom" && frame.Top < Height - 1)
+        {
+            ShowWindow(hwnd, 9);
+            SetWindowPos(hwnd, IntPtr.Zero, 0, Height, screenW, Math.Max(120, screenH - Height), 0x0014);
         }
     }
 
@@ -1654,6 +1698,19 @@ internal static class WindowInset
     [StructLayout(LayoutKind.Sequential)]
     internal struct Rect { public int Left, Top, Right, Bottom; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public int Length;
+        public int Flags;
+        public int ShowCmd;
+        public int MinX;
+        public int MinY;
+        public int MaxX;
+        public int MaxY;
+        public Rect Normal;
+    }
+
     [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmod, WinEventDelegate proc, uint idProcess, uint idThread, uint dwFlags);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
@@ -1661,6 +1718,9 @@ internal static class WindowInset
     [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+    [DllImport("user32.dll")] private static extern bool GetWindowPlacement(IntPtr hWnd, ref WindowPlacement lpwndpl);
+    [DllImport("user32.dll")] private static extern bool SetWindowPlacement(IntPtr hWnd, ref WindowPlacement lpwndpl);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out Rect lpRect);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);

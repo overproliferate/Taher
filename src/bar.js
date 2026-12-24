@@ -245,6 +245,10 @@ function renderWidgets() {
   paint($("left"), state.widgetsLeft || []);
   const rightIds = (state.widgetsRight || []).filter((id) => !(id === "clock" && (state.widgetsRight || []).includes("weather")));
   paint($("right"), rightIds);
+  for (const el of [...$("left").children, ...$("right").children]) {
+    const id = el.dataset.widget;
+    if (id) el.title = window.TaherWidgets?.widgetById(id)?.name || id;
+  }
   if (widgetOpen) $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(widgetOpen, state);
   $("right").appendChild(appRow());
   const start = document.createElement("button");
@@ -321,10 +325,14 @@ function fitBar() {
   const right = $("right");
   if (!left || !right) return;
   for (const el of [...left.children, ...right.children]) el.hidden = false;
-  document.body.classList.remove("bar-compact");
-  if (clusterOverflow(left) || clusterOverflow(right)) document.body.classList.add("bar-compact");
-  // Hide whole low-priority pills. Never leave a pill sliced by the cluster edge.
-  while (clusterOverflow(left) || clusterOverflow(right)) {
+  document.body.classList.remove("bar-compact", "bar-short", "bar-icons");
+  const crowded = () => clusterOverflow(left) || clusterOverflow(right);
+  // Keep every enabled widget. Tighten spacing, then shorten labels, then
+  // switch widget pills to icons before any widget is hidden.
+  if (crowded()) document.body.classList.add("bar-compact");
+  if (crowded()) document.body.classList.add("bar-short");
+  if (crowded()) document.body.classList.add("bar-icons");
+  while (crowded()) {
     const candidates = [...clusterKids(left), ...clusterKids(right)]
       .filter((el) => hideRank(el) > 0)
       .sort((a, b) => hideRank(b) - hideRank(a));

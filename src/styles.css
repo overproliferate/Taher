@@ -151,13 +151,24 @@ body.bar-bottom .stage { order: 1; justify-content: center; align-items: flex-en
 }
 .pill.apps .app-icon:hover { background: rgba(255, 255, 255, 0.12); }
 .pill.apps .app-icon svg { width: 18px; height: 18px; }
-body.bar-compact .bar-shell { padding-left: 16px; padding-right: 16px; }
-body.bar-compact .cluster { gap: 6px; }
-body.bar-compact .pill { padding: 0 10px 0 10px; }
+body.bar-compact .bar-shell { padding-left: 10px; padding-right: 10px; }
+body.bar-compact .bar-row { gap: 8px; }
+body.bar-compact .cluster { gap: 4px; }
+body.bar-compact .pill { padding: 0 8px; gap: 6px; font-size: 14px; }
 body.bar-compact .pill.icon-only { width: 34px; padding: 0; }
-body.bar-compact .pill.apps { padding: 0 4px; }
-body.bar-compact .pill.apps .app-icon { width: 28px; height: 28px; }
-body.bar-compact .pill.apps .app-icon svg { width: 18px; height: 18px; }
+body.bar-compact .pill.apps { padding: 0 3px; }
+body.bar-compact .pill.apps .app-icon { width: 26px; height: 26px; }
+body.bar-compact .pill.apps .app-icon svg { width: 16px; height: 16px; }
+body.bar-short .pill .pill-status,
+body.bar-short .pill .wide,
+body.bar-short .pill .bar { display: none; }
+body.bar-icons .pill[data-widget] {
+  width: 42px;
+  padding: 0;
+  justify-content: center;
+  gap: 0;
+}
+body.bar-icons .pill[data-widget] > :not(svg) { display: none; }
 
 .center-pill {
   position: absolute;
@@ -954,12 +965,9 @@ body.theme-light .mark-on-light { display: block; }
 @media (max-width: 1100px) {
   .pill .wide { display: none; }
   .center-pill { min-width: 120px; max-width: 36vw; }
-  .cluster .pill:nth-child(n+3) { display: none; }
   .wallpapers { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 760px) {
-  .cluster .pill:nth-child(n+2) { display: none; }
-  .cluster.right .pill[data-action] { display: inline-flex; }
   .panel { width: calc(100vw - 16px); }
   .pair { grid-template-columns: 1fr; }
 }

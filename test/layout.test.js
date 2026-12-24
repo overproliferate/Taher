@@ -31,11 +31,16 @@ test("a disconnected account pill keeps the widget name and a muted status", () 
   }
 });
 
-test("a crowded bar hides whole pills instead of clipping the right cluster", () => {
+test("a crowded bar tightens, shortens, and uses icons before hiding a widget", () => {
   const bar = fs.readFileSync(path.join(__dirname, "..", "src", "bar.js"), "utf8");
   const fit = bar.slice(bar.indexOf("function fitBar"), bar.indexOf("function renderPanel"));
-  assert.match(fit, /hidden = true/);
+  const compact = fit.indexOf("bar-compact");
+  const short = fit.indexOf("bar-short");
+  const icons = fit.indexOf("bar-icons");
+  const hide = fit.indexOf("hidden = true");
+  assert.ok(compact >= 0 && short > compact && icons > short && hide > icons);
   assert.equal(fit.includes("scrollLeft"), false);
+  assert.equal(/\.cluster[^{]*nth-child/.test(css), false);
 });
 
 test("the reserved bar height follows display scaling", () => {
