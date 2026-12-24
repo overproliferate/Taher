@@ -110,7 +110,7 @@ function spotLocalResults() {
   if (cmd) out.push({ kind: cmd.kind, name: cmd.label, detail: "Command", ms: cmd.ms });
   const pool = [
     { kind: "ai", name: q ? `Ask AI: ${query.trim()}` : "Open AI", detail: "AI", prompt: query.trim() },
-    ...apps.map((a) => ({ kind: "app", name: a.name, detail: "App", target: a.target })),
+    ...apps.map((a) => ({ kind: "app", name: a.name, detail: "App", target: a.target, icon: a.icon })),
     ...settingsPages.map((s) => ({ kind: "setting", name: s.name, detail: "Setting", target: s.target })),
     { kind: "setting", name: "Taher settings", detail: "Taher", target: "taher-settings" }
   ];
@@ -130,8 +130,26 @@ function spotGroup(item) {
 }
 
 function spotIcon(item) {
+  if (item.icon) return `<img class="spot-icon" alt="" src="${escapeHtml(item.icon)}" />`;
   const letter = String(item.name || "?").trim()[0] || "?";
   return `<span class="spot-icon">${escapeHtml(letter.toUpperCase())}</span>`;
+}
+
+function spotPreviewHtml(item, preview) {
+  if (preview?.preview) {
+    return `<img src="${preview.preview}" alt="" /><b>${escapeHtml(preview.name)}</b><span>${escapeHtml(preview.kind || "")}</span><span>${escapeHtml(preview.size || "")}</span><span>${escapeHtml(preview.modified || "")}</span>`;
+  }
+  if (!item) return `<div class="date">Select a result to preview it.</div>`;
+  if (item.kind === "math" || item.kind === "units") {
+    return `<div class="spot-calc"><span>${escapeHtml(query.trim())}</span><b>${escapeHtml(item.name)}</b></div><span>Calculator</span>`;
+  }
+  if (item.kind === "app") {
+    return `${spotIcon(item)}<b>${escapeHtml(item.name)}</b><span>Application</span><span>Press Enter to open</span>`;
+  }
+  if (item.kind === "setting") {
+    return `<div class="spot-file">⚙</div><b>${escapeHtml(item.name)}</b><span>Setting</span>`;
+  }
+  return `${spotIcon(item)}<b>${escapeHtml(item.name)}</b><span>${escapeHtml(item.detail || item.kind || "")}</span>`;
 }
 
 function renderSpotlight() {
@@ -156,20 +174,9 @@ function renderSpotlight() {
       <div class="spot-body">
         <div class="spot-results">
           ${rows || `<div class="date">${query ? "No matches" : "Type to search this PC"}</div>`}
-          <div class="date spot-source">${spotSource === "index" ? "Windows search index" : spotSource === "scan" ? "Folder scan" : ""}</div>
         </div>
         <aside class="spot-preview">
-          ${preview ? `
-            ${preview.preview ? `<img src="${preview.preview}" alt="" />` : `<div class="spot-file">${escapeHtml((preview.kind || "File").slice(0, 1))}</div>`}
-            <b>${escapeHtml(preview.name)}</b>
-            <span>${escapeHtml(preview.kind || "")}</span>
-            <span>${escapeHtml(preview.size || "")}</span>
-            <span>${escapeHtml(preview.modified || "")}</span>
-          ` : selectedItem ? `
-            <div class="spot-file">${escapeHtml((selectedItem.name || "?").slice(0, 1).toUpperCase())}</div>
-            <b>${escapeHtml(selectedItem.name)}</b>
-            <span>${escapeHtml(selectedItem.detail || selectedItem.kind || "")}</span>
-          ` : `<div class="date">Select a result to preview it.</div>`}
+          ${spotPreviewHtml(selectedItem, preview)}
         </aside>
       </div>
     </div>`;
@@ -248,7 +255,7 @@ function startResults() {
   const cmd = parseCommand(query);
   if (cmd) out.push({ kind: cmd.kind, name: cmd.label, detail: "Command", ms: cmd.ms });
   const pool = [
-    ...apps.map((a) => ({ kind: "app", name: a.name, detail: "App", target: a.target })),
+    ...apps.map((a) => ({ kind: "app", name: a.name, detail: "App", target: a.target, icon: a.icon })),
     ...settingsPages.map((s) => ({ kind: "setting", name: s.name, detail: "Setting", target: s.target })),
     { kind: "setting", name: "Taher settings", detail: "Taher", target: "taher-settings" },
     { kind: "file", name: "Documents", detail: "Folder", target: "shell:Personal" },

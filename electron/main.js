@@ -911,6 +911,11 @@ async function syncAgentServer() {
 
 const previewControls = { volume: 0.38, muted: false, brightness: 70, wifi: true, bluetooth: true, dnd: false, night: false };
 
+function sampleIcon(fill, mark) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="7" fill="${fill}"/><text x="16" y="22" text-anchor="middle" font-size="16" font-family="Segoe UI, sans-serif" fill="#fff">${mark}</text></svg>`;
+  return "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
+}
+
 async function mockHelper(cmd, payload = {}) {
   if (cmd === "stats") {
     live.readStats();
@@ -931,18 +936,15 @@ async function mockHelper(cmd, payload = {}) {
     return { brightness: previewControls.brightness };
   }
   if (cmd === "toggles") {
-    return { wifi: previewControls.wifi, bluetooth: previewControls.bluetooth, dnd: previewControls.dnd, night: previewControls.night, detail: "Preview toggles on this desktop." };
+    return { wifi: previewControls.wifi, bluetooth: previewControls.bluetooth, dnd: previewControls.dnd, night: previewControls.night, detail: "" };
   }
   if (cmd === "toggle") {
     const name = String(payload.name || "");
     if (name in previewControls) previewControls[name] = !!payload.value;
-    return { ok: true, state: { wifi: previewControls.wifi, bluetooth: previewControls.bluetooth, dnd: previewControls.dnd, night: previewControls.night, detail: "Preview toggles on this desktop." } };
+    return { ok: true, state: { wifi: previewControls.wifi, bluetooth: previewControls.bluetooth, dnd: previewControls.dnd, night: previewControls.night, detail: "" } };
   }
   if (cmd === "windows") {
-    const icon = (fill, mark) => {
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="7" fill="${fill}"/><text x="16" y="22" text-anchor="middle" font-size="16" font-family="Segoe UI, sans-serif" fill="#fff">${mark}</text></svg>`;
-      return "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
-    };
+    const icon = sampleIcon;
     return {
       sample: true,
       windows: [
@@ -957,13 +959,13 @@ async function mockHelper(cmd, payload = {}) {
   if (cmd === "apps") {
     return {
       apps: [
-        { name: "Notepad", target: "notepad", kind: "app" },
-        { name: "Calculator", target: "calc", kind: "app" },
-        { name: "File Explorer", target: "explorer", kind: "app" },
-        { name: "Microsoft Edge", target: "msedge", kind: "app" },
-        { name: "Terminal", target: "wt", kind: "app" },
-        { name: "Mail", target: "outlookmail:", kind: "app" },
-        { name: "Settings", target: "ms-settings:", kind: "app" }
+        { name: "Notepad", target: "notepad", kind: "app", icon: sampleIcon("#3b82f6", "N") },
+        { name: "Calculator", target: "calc", kind: "app", icon: sampleIcon("#64748b", "=") },
+        { name: "File Explorer", target: "explorer", kind: "app", icon: sampleIcon("#d97706", "E") },
+        { name: "Microsoft Edge", target: "msedge", kind: "app", icon: sampleIcon("#0ea5e9", "B") },
+        { name: "Terminal", target: "wt", kind: "app", icon: sampleIcon("#1d4ed8", "P") },
+        { name: "Mail", target: "outlookmail:", kind: "app", icon: sampleIcon("#60a5fa", "M") },
+        { name: "Settings", target: "ms-settings:", kind: "app", icon: sampleIcon("#475569", "S") }
       ]
     };
   }
@@ -992,7 +994,35 @@ function placeBar() {
   const height = expanded ? Math.min(b.height - 8, 820) : BAR_H + 8;
   const y = state.bar === "bottom" ? b.y + b.height - height : b.y;
   // Keep the bar inside the display so the end pills are not clipped at the screen edge.
-  barWin.setBounds({ x: b.x, y, width: b.width, height });
+  const width = Math.max(320, b.width);
+  barWin.setBounds({ x: b.x, y, width, height });
+  const placed = barWin.getBounds();
+  if (placed.width !== width || placed.x !== b.x) barWin.setBounds({ x: b.x, y, width, height });
+  reserveLinuxEdge();
+}
+
+function reserveLinuxEdge() {
+  // The Linux preview has no Windows appbar. A dock strut makes maximized
+  // windows leave the bar edge free, which is the layout Windows should match.
+  if (process.platform !== "linux" || !barWin || barWin.isDestroyed()) return;
+  try {
+    const handle = barWin.getNativeWindowHandle();
+    const id = handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : String(handle.readUInt32LE(0));
+    const display = screen.getPrimaryDisplay();
+    const edge = BAR_H + 8;
+    const width = Math.min(display.bounds.width, display.size?.width || display.bounds.width);
+    const height = display.bounds.height;
+    const top = state.bar === "bottom" ? 0 : edge;
+    const bottom = state.bar === "bottom" ? edge : 0;
+    const strut = state.bar === "bottom"
+      ? `0, 0, 0, ${bottom}, 0, 0, 0, 0, 0, 0, 0, ${width - 1}`
+      : `0, 0, ${top}, 0, 0, ${width - 1}, 0, 0, 0, 0, 0, 0`;
+    execFile("xprop", ["-id", id, "-f", "_NET_WM_WINDOW_TYPE", "32a", "-set", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DOCK"]);
+    execFile("xprop", ["-id", id, "-f", "_NET_WM_STRUT_PARTIAL", "32c", "-set", "_NET_WM_STRUT_PARTIAL", strut]);
+    execFile("xprop", ["-id", id, "-f", "_NET_WM_STRUT", "32c", "-set", "_NET_WM_STRUT", state.bar === "bottom" ? `0, 0, 0, ${bottom}` : `0, 0, ${top}, 0`]);
+  } catch {
+    // The preview still runs if the window manager ignores the strut.
+  }
 }
 
 function createBar() {

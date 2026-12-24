@@ -36,7 +36,7 @@
   }
 
   function notConnected(item) {
-    return `<div class="need">${esc(item.name)} is not connected. Add its key in Settings. Taher does not invent account figures.</div>`;
+    return `<div class="need">${esc(item.name)} isn't connected yet.</div>`;
   }
 
   function stats() {
@@ -110,7 +110,7 @@
     }
     if (item.source === "account") {
       if (!connected(id)) {
-        return `<h3>${esc(item.name)}</h3>${notConnected(item)}<p class="date">Save a key for this widget in Settings. The key stays on this PC and is shown only as a short hint.</p><button class="chip" data-open-panel="settings" type="button">Open Settings</button>`;
+        return `<h3>${esc(item.name)}</h3>${notConnected(item)}<button class="chip" data-open-panel="settings" type="button">Open Settings</button>`;
       }
       if (id === "gmail") {
         return `<h3>Gmail</h3><div class="need">A Gmail key is saved (${esc(hints[id])}). Taher does not read the mailbox or invent an unread count. Open Gmail to see recent mail.</div><button class="chip" data-launch="https://mail.google.com" type="button">Open Gmail</button>`;

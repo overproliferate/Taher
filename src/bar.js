@@ -298,6 +298,8 @@ function clusterOverflow(el) {
   // flex-end spills past the start edge. scrollWidth does not grow for that spill,
   // so a left clip has to be measured from the pill boxes themselves.
   if (first.left < box.left - 0.5 || last.right > box.right + 0.5) return true;
+  // The window can extend past the screen. A pill that crosses either screen edge is clipped.
+  if (first.left < 8 || last.right > window.innerWidth - 8) return true;
   const center = $("pill")?.getBoundingClientRect();
   if (!center) return false;
   if (el.id === "left" && last.right > center.left - 8) return true;

@@ -22,6 +22,9 @@ test("Taher reserves the screen edge with an appbar and re-hides a taskbar that 
   assert.match(helper, /MoveWindow\(_hwnd/);
   const manifest = fs.readFileSync(path.join(__dirname, "..", "helper", "Taher.Helper", "app.manifest"), "utf8");
   assert.match(manifest, /PerMonitorV2/);
+  assert.match(helper, /WindowInset\.Apply/);
+  assert.match(helper, /SHGetFileInfo/);
+  assert.match(helper, /SendMessage\(_hwnd, WmReserve/);
 });
 
 test("the app tray lists open windows instead of pinned launchers", () => {

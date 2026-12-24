@@ -44,6 +44,12 @@ test("the reserved bar height follows display scaling", () => {
   assert.match(main, /reservedBarHeight/);
 });
 
+test("account hover panels use a short not-connected message", () => {
+  assert.equal(widgetView.includes("does not invent account figures"), false);
+  assert.equal(widgetView.includes("shown only as a short hint"), false);
+  assert.match(widgetView, /isn't connected yet/);
+});
+
 test("the sound hover panel includes a volume slider and mute", () => {
   const vm = require("node:vm");
   const context = { window: {}, console };

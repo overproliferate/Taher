@@ -51,6 +51,7 @@ internal static class Program
         var watch = new Thread(WatchParent) { IsBackground = true };
         watch.Start();
         AppBar.EnsureWindow();
+        WindowInset.Start();
         var keepHidden = new Thread(KeepTaskbarHidden) { IsBackground = true };
         keepHidden.Start();
 
@@ -260,9 +261,13 @@ internal static class Program
             else work.Top = Math.Min(work.Bottom - 200, work.Top + height);
             SystemParametersInfo(SpiSetWorkArea, 0, ref work, SpifSendChange);
         }
-        // Windows 11 can ignore SPI_SETWORKAREA for maximized windows. An appbar
-        // reserves the edge so caption buttons stay below a top bar, or above a bottom bar.
+        // Explorer rebuilds the work area from the visible taskbar and registered
+        // appbars, and it ignores SPI_SETWORKAREA. Hide the taskbar first, then
+        // register the appbar so that rebuild includes Taher's edge.
         AppBar.Reserve(bar, height);
+        WindowInset.Edge = _barEdge;
+        WindowInset.Height = _barHeight;
+        WindowInset.Apply();
     }
 
     private static void KeepTaskbarHidden()
@@ -274,11 +279,15 @@ internal static class Program
             var tray = FindWindow("Shell_TrayWnd", null);
             if (tray != IntPtr.Zero && IsWindowVisible(tray)) SetTaskbarVisible(false);
             AppBar.Reserve(_barEdge, _barHeight);
+            WindowInset.Edge = _barEdge;
+            WindowInset.Height = _barHeight;
+            WindowInset.Apply();
         }
     }
 
     private static void RestoreTaskbar()
     {
+        WindowInset.Release();
         AppBar.Release();
         SetTaskbarVisible(true);
         _taskbarHidden = false;
@@ -757,7 +766,7 @@ internal static class WindowList
                 try
                 {
                     var path = Process.GetProcessById((int)pid).MainModule?.FileName;
-                    if (!string.IsNullOrWhiteSpace(path)) owned = Icon.ExtractAssociatedIcon(path);
+                    if (!string.IsNullOrWhiteSpace(path)) owned = ShellIcon(path) ?? Icon.ExtractAssociatedIcon(path);
                 }
                 catch { }
             }
@@ -776,6 +785,29 @@ internal static class WindowList
             return null;
         }
     }
+
+    internal static Icon? ShellIcon(string path)
+    {
+        var info = new ShFileInfo();
+        var result = SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf<ShFileInfo>(), 0x000000100); // SHGFI_ICON
+        if (result == IntPtr.Zero || info.hIcon == IntPtr.Zero) return null;
+        try { return (Icon)Icon.FromHandle(info.hIcon).Clone(); }
+        finally { DestroyIcon(info.hIcon); }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ShFileInfo
+    {
+        public IntPtr hIcon;
+        public int iIcon;
+        public uint dwAttributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SHGetFileInfo(string pszPath, uint dwFileAttributes, ref ShFileInfo psfi, uint cbFileInfo, uint uFlags);
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr hIcon);
 
     private static bool LooksBlank(Bitmap bmp)
     {
@@ -850,8 +882,25 @@ internal static class AppIndex
             .Select(g => g.First())
             .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
             .Take(400)
-            .Select(a => (object)new { name = a.Name, target = a.Target, kind = "app" })
+            .Select(a => (object)new { name = a.Name, target = a.Target, kind = "app", icon = IconData(a.Target) })
             .ToList();
+    }
+
+    private static string? IconData(string target)
+    {
+        try
+        {
+            using var icon = WindowList.ShellIcon(target);
+            if (icon == null) return null;
+            using var bmp = icon.ToBitmap();
+            using var ms = new MemoryStream();
+            bmp.Save(ms, ImageFormat.Png);
+            return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private sealed record AppEntry(string Name, string Target);
@@ -1243,7 +1292,14 @@ internal static class AppBar
     private static bool _registered;
     private static string _bar = "";
     private static int _height;
-    private static readonly WndProc Proc = DefWindowProc;
+    private static readonly WndProc Proc = HandleMessage;
+    private static uint _uiThread;
+    private static string _pendingBar = "top";
+    private static int _pendingHeight = 86;
+    private const uint WmReserve = 0x8001;
+    private const uint WmRelease = 0x8002;
+    private const int WsExLayered = 0x00080000;
+    private const int WsExTransparent = 0x00000020;
 
     public static void EnsureWindow()
     {
@@ -1255,12 +1311,48 @@ internal static class AppBar
             lpszClassName = "TaherAppBar"
         };
         RegisterClass(ref wc);
-        _hwnd = CreateWindowEx(WsExToolwindow | WsExNoactivate, "TaherAppBar", "Taher", WsPopup, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+        // A visible appbar is what Explorer counts when it rebuilds the work area.
+        // Alpha 0 and click-through keep it from covering caption buttons.
+        _hwnd = CreateWindowEx(WsExToolwindow | WsExNoactivate | WsExLayered | WsExTransparent, "TaherAppBar", "Taher", WsPopup, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+        if (_hwnd != IntPtr.Zero)
+        {
+            SetLayeredWindowAttributes(_hwnd, 0, 0, 0x2);
+            ShowWindow(_hwnd, 4); // SW_SHOWNOACTIVATE
+            _uiThread = GetCurrentThreadId();
+        }
+    }
+
+    private static IntPtr HandleMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == WmReserve)
+        {
+            ReserveNow(_pendingBar, _pendingHeight);
+            return IntPtr.Zero;
+        }
+        if (msg == WmRelease)
+        {
+            ReleaseNow();
+            return IntPtr.Zero;
+        }
+        return DefWindowProc(hWnd, msg, wParam, lParam);
     }
 
     public static void Reserve(string bar, int height)
     {
         EnsureWindow();
+        if (_hwnd == IntPtr.Zero) return;
+        _pendingBar = bar;
+        _pendingHeight = height;
+        if (GetCurrentThreadId() != _uiThread)
+        {
+            SendMessage(_hwnd, WmReserve, IntPtr.Zero, IntPtr.Zero);
+            return;
+        }
+        ReserveNow(bar, height);
+    }
+
+    private static void ReserveNow(string bar, int height)
+    {
         if (_hwnd == IntPtr.Zero) return;
         var edge = bar == "bottom" ? "bottom" : "top";
         if (_registered && (_bar != edge || _height != height)) Release();
@@ -1289,12 +1381,32 @@ internal static class AppBar
 
     public static void Release()
     {
+        if (_hwnd == IntPtr.Zero) return;
+        if (GetCurrentThreadId() != _uiThread)
+        {
+            SendMessage(_hwnd, WmRelease, IntPtr.Zero, IntPtr.Zero);
+            return;
+        }
+        ReleaseNow();
+    }
+
+    private static void ReleaseNow()
+    {
         if (!_registered || _hwnd == IntPtr.Zero) return;
         var data = NewData();
         SHAppBarMessage(AbmRemove, ref data);
         _registered = false;
         _bar = "";
         _height = 0;
+    }
+
+    public static bool WorkAreaReserved(string bar, int height)
+    {
+        var info = new MonitorInfo { cbSize = Marshal.SizeOf<MonitorInfo>() };
+        var monitor = MonitorFromPoint(new Point(), 1);
+        if (!GetMonitorInfo(monitor, ref info)) return false;
+        if (bar == "bottom") return info.rcWork.Bottom <= info.rcMonitor.Bottom - height + 2;
+        return info.rcWork.Top >= info.rcMonitor.Top + height - 2;
     }
 
     private static AppBarData NewData()
@@ -1344,6 +1456,165 @@ internal static class AppBar
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll")] private static extern bool MoveWindow(IntPtr hWnd, int x, int y, int nWidth, int nHeight, bool bRepaint);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? lpModuleName);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point pt, uint dwFlags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MonitorInfo lpmi);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int cbSize;
+        public Rect rcMonitor;
+        public Rect rcWork;
+        public uint dwFlags;
+    }
+}
+
+// Windows 11 rebuilds the work area from Explorer. If a maximized window still
+// covers the reserved edge, inset that window. The change is undone on quit.
+internal static class WindowInset
+{
+    private const uint EventSystemForeground = 0x0003;
+    private const uint EventObjectLocationChange = 0x800B;
+    private const uint WineventOutofcontext = 0;
+    private static readonly WinEventDelegate Proc = OnEvent;
+    private static IntPtr _hook;
+    private static bool _busy;
+    private static bool _active;
+    private static readonly Dictionary<long, Rect> Moved = new();
+    internal static string Edge = "top";
+    internal static int Height = 86;
+
+    public static void Start()
+    {
+        if (_hook != IntPtr.Zero) return;
+        _hook = SetWinEventHook(EventSystemForeground, EventObjectLocationChange, IntPtr.Zero, Proc, 0, 0, WineventOutofcontext);
+    }
+
+    public static void Apply()
+    {
+        _active = true;
+        EnumWindows((hwnd, _) =>
+        {
+            Inset(hwnd);
+            return true;
+        }, IntPtr.Zero);
+    }
+
+    public static void Release()
+    {
+        _active = false;
+        foreach (var pair in Moved)
+        {
+            var hwnd = new IntPtr(pair.Key);
+            if (!IsWindow(hwnd)) continue;
+            var rect = pair.Value;
+            SetWindowPos(hwnd, IntPtr.Zero, rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top, 0x0014);
+        }
+        Moved.Clear();
+    }
+
+    private static void OnEvent(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+    {
+        if (!_active || hwnd == IntPtr.Zero || idObject != 0) return;
+        Inset(hwnd);
+    }
+
+    private static void Inset(IntPtr hwnd)
+    {
+        if (_busy || !_active || Height < 40) return;
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return;
+        var ex = GetWindowLong(hwnd, -20);
+        if ((ex & 0x80) != 0) return;
+        var title = Title(hwnd);
+        if (title is "Taher" or "Taher Settings" or "Program Manager") return;
+        if (!TryFrame(hwnd, out var frame)) return;
+
+        var screenW = GetSystemMetrics(0);
+        var screenH = GetSystemMetrics(1);
+        var zoomed = IsZoomed(hwnd);
+        var overlapTop = Edge != "bottom" && frame.Top < Height - 1 && frame.Bottom > Height;
+        var overlapBottom = Edge == "bottom" && frame.Bottom > screenH - Height + 1 && frame.Top < screenH - Height;
+        if (!overlapTop && !overlapBottom) return;
+        if (!zoomed && overlapTop && frame.Top < -40) return;
+
+        _busy = true;
+        try
+        {
+            if (!GetWindowRect(hwnd, out var rect)) return;
+            if (!Moved.ContainsKey(hwnd.ToInt64())) Moved[hwnd.ToInt64()] = rect;
+            if (zoomed) ShowWindow(hwnd, 9);
+            if (!GetWindowRect(hwnd, out rect)) return;
+            if (Edge == "bottom")
+            {
+                var top = Math.Max(0, rect.Top);
+                var height = Math.Max(120, screenH - Height - top);
+                SetWindowPos(hwnd, IntPtr.Zero, Math.Max(0, rect.Left), top, Math.Max(200, rect.Right - rect.Left), height, 0x0014);
+            }
+            else
+            {
+                SetWindowPos(hwnd, IntPtr.Zero, Math.Max(0, rect.Left), Height, Math.Max(200, rect.Right - rect.Left), Math.Max(120, screenH - Height), 0x0014);
+            }
+            if (zoomed) ShowWindow(hwnd, 3);
+            if (TryFrame(hwnd, out var after) && Edge != "bottom" && after.Top < Height - 1)
+            {
+                ShowWindow(hwnd, 9);
+                SetWindowPos(hwnd, IntPtr.Zero, 0, Height, screenW, screenH - Height, 0x0014);
+            }
+            else if (TryFrame(hwnd, out after) && Edge == "bottom" && after.Bottom > screenH - Height + 1)
+            {
+                ShowWindow(hwnd, 9);
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, screenW, screenH - Height, 0x0014);
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static bool TryFrame(IntPtr hwnd, out Rect frame)
+    {
+        frame = default;
+        if (DwmGetWindowAttribute(hwnd, 9, out frame, Marshal.SizeOf<Rect>()) == 0) return true;
+        return GetWindowRect(hwnd, out frame);
+    }
+
+    private static string Title(IntPtr hwnd)
+    {
+        var len = GetWindowTextLength(hwnd);
+        if (len <= 0) return "";
+        var sb = new StringBuilder(len + 1);
+        GetWindowText(hwnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    private delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Rect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmod, WinEventDelegate proc, uint idProcess, uint idThread, uint dwFlags);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out Rect lpRect);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")] private static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out Rect pvAttribute, int cbAttribute);
 }
 
 internal static class QuickToggles
