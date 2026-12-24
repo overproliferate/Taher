@@ -34,6 +34,8 @@ test("Taher reserves the screen edge with an appbar and re-hides a taskbar that 
   assert.equal(inset.includes("ShowWindow(hwnd, 3)"), false);
   const keep = helper.slice(helper.indexOf("private static void KeepMaximized"), helper.indexOf("private static bool TryFrame"));
   assert.equal(keep.includes("ShowWindow(hwnd, 3)"), false);
+  assert.match(keep, /style \| 0x01000000/);
+  assert.ok(keep.lastIndexOf("0x01000000") > keep.indexOf("ShowWindow(hwnd, 9)"));
   assert.match(helper, /SendMessage\(_hwnd, WmReserve/);
 });
 

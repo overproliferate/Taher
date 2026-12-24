@@ -1673,6 +1673,19 @@ internal static class WindowInset
         {
             ShowWindow(hwnd, 9);
             SetWindowPos(hwnd, IntPtr.Zero, 0, Height, screenW, Math.Max(120, screenH - Height), 0x0014);
+            // Sizing can clear the maximized mark. Put it back so Restore and
+            // a title-bar drag still behave like a maximized window.
+            style = GetWindowLong(hwnd, -16);
+            SetWindowLong(hwnd, -16, style | 0x01000000);
+            SetWindowPos(hwnd, IntPtr.Zero, 0, Height, screenW, Math.Max(120, screenH - Height), 0x0014);
+        }
+        else if (TryFrame(hwnd, out frame) && Edge == "bottom" && frame.Bottom > screenH - Height + 1)
+        {
+            ShowWindow(hwnd, 9);
+            SetWindowPos(hwnd, IntPtr.Zero, 0, 0, screenW, Math.Max(120, screenH - Height), 0x0014);
+            style = GetWindowLong(hwnd, -16);
+            SetWindowLong(hwnd, -16, style | 0x01000000);
+            SetWindowPos(hwnd, IntPtr.Zero, 0, 0, screenW, Math.Max(120, screenH - Height), 0x0014);
         }
     }
 
