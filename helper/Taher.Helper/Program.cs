@@ -394,7 +394,16 @@ internal static class Program
             }
             else if (_winDown && down)
             {
-                if (!_winCombo)
+                // A missed Win key-up would leave Taher treating later letters as shortcuts.
+                // The physical key state is the check, because the hook can miss the release.
+                var winHeld = (GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0;
+                if (!winHeld)
+                {
+                    if (_winCombo) keybd_event(0x5B, 0, 2, UIntPtr.Zero);
+                    _winDown = false;
+                    _winCombo = false;
+                }
+                else if (!_winCombo)
                 {
                     _winCombo = true;
                     keybd_event(0x5B, 0, 0, UIntPtr.Zero);
@@ -752,9 +761,12 @@ internal static class WindowList
                 }
                 catch { }
             }
-            using var icon = owned ?? (handle == IntPtr.Zero ? null : Icon.FromHandle(handle));
+            // Icon.FromHandle does not own the window icon. Disposing it would destroy that icon.
+            var borrowed = owned == null && handle != IntPtr.Zero ? Icon.FromHandle(handle) : null;
+            var icon = owned ?? borrowed;
             if (icon == null) return null;
             using var bmp = icon.ToBitmap();
+            owned?.Dispose();
             using var ms = new MemoryStream();
             bmp.Save(ms, ImageFormat.Png);
             return "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
@@ -1272,6 +1284,7 @@ internal static class AppBar
         if (edge == "bottom") data.rc.Top = data.rc.Bottom - height;
         else data.rc.Bottom = data.rc.Top + height;
         SHAppBarMessage(AbmSetPos, ref data);
+        MoveWindow(_hwnd, data.rc.Left, data.rc.Top, data.rc.Right - data.rc.Left, data.rc.Bottom - data.rc.Top, true);
     }
 
     public static void Release()
@@ -1306,7 +1319,7 @@ internal static class AppBar
         public uint uCallbackMessage;
         public uint uEdge;
         public Rect rc;
-        public int lParam;
+        public IntPtr lParam;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -1329,6 +1342,7 @@ internal static class AppBar
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateWindowEx(int dwExStyle, string lpClassName, string lpWindowName, int dwStyle, int x, int y, int nWidth, int nHeight, IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
     [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+    [DllImport("user32.dll")] private static extern bool MoveWindow(IntPtr hWnd, int x, int y, int nWidth, int nHeight, bool bRepaint);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? lpModuleName);
 }
 

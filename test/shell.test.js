@@ -18,6 +18,10 @@ test("Taher reserves the screen edge with an appbar and re-hides a taskbar that 
   assert.match(helper, /KeepTaskbarHidden/);
   assert.match(helper, /AppBar\.Reserve/);
   assert.match(helper, /AppBar\.Release/);
+  assert.match(helper, /public IntPtr lParam/);
+  assert.match(helper, /MoveWindow\(_hwnd/);
+  const manifest = fs.readFileSync(path.join(__dirname, "..", "helper", "Taher.Helper", "app.manifest"), "utf8");
+  assert.match(manifest, /PerMonitorV2/);
 });
 
 test("the app tray lists open windows instead of pinned launchers", () => {
@@ -29,6 +33,8 @@ test("the app tray lists open windows instead of pinned launchers", () => {
 
 test("the Windows key hook lets Taher's own synthetic keys through", () => {
   assert.match(helper, /info\.flags & 0x10/);
+  assert.match(helper, /GetAsyncKeyState\(0x5B\)/);
+  assert.match(helper, /keybd_event\(0x5B, 0, 2/);
 });
 
 test("quick toggles change Wi-Fi, Bluetooth, Do not disturb, and night light", () => {
