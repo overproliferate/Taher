@@ -1,0 +1,772 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Management;
+using Windows.Media.Control;
+
+namespace Taher.Helper;
+
+internal static class Program
+{
+    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static int _parentPid;
+    private static volatile bool _running = true;
+    private static volatile bool _altTab;
+    private static volatile bool _startOpen;
+    private static bool _winDown;
+    private static bool _winCombo;
+    private static bool _altDown;
+    private static IntPtr _hook;
+    private static readonly LowLevelKeyboardProc HookProc = OnHook;
+    private static readonly object WriteLock = new();
+    private static Rect _savedWork;
+    private static bool _haveWork;
+    private static bool _taskbarHidden;
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        for (var i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i] == "--parent" && int.TryParse(args[i + 1], out var pid)) _parentPid = pid;
+        }
+
+        Console.OutputEncoding = Encoding.UTF8;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => RestoreTaskbar();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; RestoreTaskbar(); _running = false; };
+
+        var watch = new Thread(WatchParent) { IsBackground = true };
+        watch.Start();
+
+        var input = new Thread(ReadCommands) { IsBackground = true };
+        input.Start();
+
+        _hook = SetHook(HookProc);
+        Emit(new { type = "ready", hook = _hook != IntPtr.Zero });
+
+        while (_running && GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
+        {
+            TranslateMessage(ref msg);
+            DispatchMessage(ref msg);
+        }
+
+        if (_hook != IntPtr.Zero) UnhookWindowsHookEx(_hook);
+        RestoreTaskbar();
+    }
+
+    private static void WatchParent()
+    {
+        if (_parentPid <= 0) return;
+        try
+        {
+            var parent = Process.GetProcessById(_parentPid);
+            parent.WaitForExit();
+        }
+        catch
+        {
+            // Parent already gone.
+        }
+        RestoreTaskbar();
+        Environment.Exit(0);
+    }
+
+    private static void ReadCommands()
+    {
+        try
+        {
+            string? line;
+            while (_running && (line = Console.ReadLine()) != null)
+            {
+                HandleCommand(line);
+            }
+        }
+        catch
+        {
+            // Stdin closed.
+        }
+        RestoreTaskbar();
+        _running = false;
+        PostQuitMessage(0);
+    }
+
+    private static void HandleCommand(string line)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            var cmd = root.GetProperty("cmd").GetString() ?? "";
+            switch (cmd)
+            {
+                case "hide-taskbar":
+                    HideTaskbar(root.TryGetProperty("bar", out var bar) ? bar.GetString() ?? "top" : "top",
+                        root.TryGetProperty("height", out var h) ? h.GetInt32() : 48);
+                    Reply(root, new { ok = true, hidden = _taskbarHidden });
+                    break;
+                case "show-taskbar":
+                    RestoreTaskbar();
+                    Reply(root, new { ok = true });
+                    break;
+                case "stats":
+                    Reply(root, Stats.Read());
+                    break;
+                case "wallpaper":
+                    Reply(root, new { path = Wallpaper.Path() });
+                    break;
+                case "windows":
+                    Reply(root, new { windows = WindowList.All() });
+                    break;
+                case "activate":
+                    WindowList.Activate(root.GetProperty("hwnd").GetString() ?? "");
+                    Reply(root, new { ok = true });
+                    break;
+                case "volume":
+                    if (root.TryGetProperty("value", out var vol)) Audio.SetVolume(vol.GetDouble());
+                    Reply(root, new { volume = Audio.GetVolume(), muted = Audio.GetMute() });
+                    break;
+                case "mute":
+                    Audio.SetMute(root.GetProperty("value").GetBoolean());
+                    Reply(root, new { volume = Audio.GetVolume(), muted = Audio.GetMute() });
+                    break;
+                case "brightness":
+                    if (root.TryGetProperty("value", out var bri)) Brightness.Set(bri.GetInt32());
+                    Reply(root, new { brightness = Brightness.Get() });
+                    break;
+                case "media":
+                    Reply(root, Media.Read().GetAwaiter().GetResult());
+                    break;
+                case "media-control":
+                    Media.Control(root.GetProperty("action").GetString() ?? "").GetAwaiter().GetResult();
+                    Reply(root, Media.Read().GetAwaiter().GetResult());
+                    break;
+                case "apps":
+                    Reply(root, new { apps = AppIndex.All() });
+                    break;
+                case "launch":
+                    AppIndex.Launch(root.GetProperty("target").GetString() ?? "");
+                    Reply(root, new { ok = true });
+                    break;
+                case "set-wallpaper":
+                    Wallpaper.Set(root.GetProperty("path").GetString() ?? "");
+                    Reply(root, new { path = Wallpaper.Path() });
+                    break;
+                case "open":
+                    AppIndex.Launch(root.GetProperty("target").GetString() ?? "");
+                    Reply(root, new { ok = true });
+                    break;
+                case "mode":
+                    _altTab = root.TryGetProperty("altTab", out var at) && at.GetBoolean();
+                    _startOpen = root.TryGetProperty("start", out var st) && st.GetBoolean();
+                    Reply(root, new { ok = true });
+                    break;
+                case "quit":
+                    RestoreTaskbar();
+                    _running = false;
+                    PostQuitMessage(0);
+                    break;
+                default:
+                    Reply(root, new { ok = false, error = "unknown" });
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Emit(new { type = "error", message = ex.Message });
+        }
+    }
+
+    private static void Reply(JsonElement root, object payload)
+    {
+        var id = root.TryGetProperty("id", out var idEl) ? idEl.GetInt32() : 0;
+        Emit(new { type = "reply", id, payload });
+    }
+
+    private static void Emit(object payload)
+    {
+        var json = JsonSerializer.Serialize(payload, JsonOpts);
+        lock (WriteLock)
+        {
+            Console.WriteLine(json);
+        }
+    }
+
+    private static void HideTaskbar(string bar, int height)
+    {
+        if (!_haveWork)
+        {
+            var rect = new Rect();
+            if (SystemParametersInfo(SpiGetWorkArea, 0, ref rect, 0))
+            {
+                _savedWork = rect;
+                _haveWork = true;
+                SaveWorkArea(rect);
+            }
+        }
+
+        SetTaskbarVisible(false);
+        _taskbarHidden = true;
+
+        if (_haveWork)
+        {
+            var work = _savedWork;
+            if (bar == "bottom") work.Bottom = Math.Max(work.Top + 200, work.Bottom - height);
+            else work.Top = Math.Min(work.Bottom - 200, work.Top + height);
+            SystemParametersInfo(SpiSetWorkArea, 0, ref work, SpifSendChange);
+        }
+    }
+
+    private static void RestoreTaskbar()
+    {
+        SetTaskbarVisible(true);
+        _taskbarHidden = false;
+        if (_haveWork)
+        {
+            var work = _savedWork;
+            SystemParametersInfo(SpiSetWorkArea, 0, ref work, SpifSendChange);
+        }
+    }
+
+    private static void SetTaskbarVisible(bool visible)
+    {
+        var cmd = visible ? 5 : 0;
+        var tray = FindWindow("Shell_TrayWnd", null);
+        if (tray != IntPtr.Zero) ShowWindow(tray, cmd);
+        var secondary = IntPtr.Zero;
+        while (true)
+        {
+            secondary = FindWindowEx(IntPtr.Zero, secondary, "Shell_SecondaryTrayWnd", null);
+            if (secondary == IntPtr.Zero) break;
+            ShowWindow(secondary, cmd);
+        }
+    }
+
+    private static void SaveWorkArea(Rect rect)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Taher");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "workarea.txt"), $"{rect.Left},{rect.Top},{rect.Right},{rect.Bottom}");
+        }
+        catch { }
+    }
+
+    private static IntPtr SetHook(LowLevelKeyboardProc proc)
+    {
+        using var cur = Process.GetCurrentProcess();
+        using var mod = cur.MainModule!;
+        return SetWindowsHookEx(13, proc, GetModuleHandle(mod.ModuleName), 0);
+    }
+
+    private static IntPtr OnHook(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0)
+        {
+            var info = Marshal.PtrToStructure<KbdLlHook>(lParam);
+            var vk = info.vkCode;
+            var msg = wParam.ToInt32();
+            var down = msg is 0x0100 or 0x0104;
+            var up = msg is 0x0101 or 0x0105;
+
+            if (vk is 0x5B or 0x5C)
+            {
+                if (down)
+                {
+                    _winDown = true;
+                    _winCombo = false;
+                }
+                else if (up)
+                {
+                    var open = _winDown && !_winCombo;
+                    _winDown = false;
+                    if (open)
+                    {
+                        Emit(new { type = "win" });
+                        return (IntPtr)1;
+                    }
+                }
+            }
+            else if (_winDown && down)
+            {
+                _winCombo = true;
+            }
+
+            if (vk is 0x12 or 0xA4 or 0xA5)
+            {
+                if (down) _altDown = true;
+                if (up)
+                {
+                    _altDown = false;
+                    if (_altTab)
+                    {
+                        Emit(new { type = "alt-up" });
+                        return (IntPtr)1;
+                    }
+                }
+            }
+
+            if (down && _altDown && vk == 0x09)
+            {
+                var shift = (GetAsyncKeyState(0x10) & 0x8000) != 0;
+                Emit(new { type = "alt-tab", shift });
+                return (IntPtr)1;
+            }
+
+            if (_altTab && down && vk is >= 0x30 and <= 0x5A)
+            {
+                var ch = ((char)vk).ToString().ToLowerInvariant();
+                Emit(new { type = "alt-key", key = ch });
+                return (IntPtr)1;
+            }
+
+            if (_altTab && down && vk == 0x08)
+            {
+                Emit(new { type = "alt-key", key = "backspace" });
+                return (IntPtr)1;
+            }
+
+            if (_altTab && down && vk == 0x1B)
+            {
+                Emit(new { type = "alt-cancel" });
+                return (IntPtr)1;
+            }
+
+            // Ctrl+Alt+Shift+Q emergency quit
+            if (down && vk == 0x51 &&
+                (GetAsyncKeyState(0x11) & 0x8000) != 0 &&
+                (GetAsyncKeyState(0x12) & 0x8000) != 0 &&
+                (GetAsyncKeyState(0x10) & 0x8000) != 0)
+            {
+                Emit(new { type = "emergency-quit" });
+                return (IntPtr)1;
+            }
+        }
+        return CallNextHookEx(_hook, nCode, wParam, lParam);
+    }
+
+    private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KbdLlHook
+    {
+        public uint vkCode;
+        public uint scanCode;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Msg
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+    }
+
+    private const uint SpiGetWorkArea = 0x0030;
+    private const uint SpiSetWorkArea = 0x002F;
+    private const uint SpifSendChange = 0x0002;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string lpClassName, string? lpWindowName);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr childAfter, string className, string? windowTitle);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref Rect pvParam, uint fWinIni);
+    [DllImport("user32.dll")] private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string lpModuleName);
+    [DllImport("user32.dll")] private static extern int GetMessage(out Msg lpMsg, IntPtr hWnd, uint min, uint max);
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Msg lpMsg);
+    [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref Msg lpMsg);
+    [DllImport("user32.dll")] private static extern void PostQuitMessage(int nExitCode);
+}
+
+internal static class Stats
+{
+    private static ulong _prevIdle, _prevKernel, _prevUser;
+
+    public static object Read()
+    {
+        GetSystemTimes(out var idle, out var kernel, out var user);
+        var idleTicks = ToU(idle);
+        var kernelTicks = ToU(kernel);
+        var userTicks = ToU(user);
+        double cpu = 0;
+        if (_prevKernel != 0)
+        {
+            var idleDelta = idleTicks - _prevIdle;
+            var total = (kernelTicks - _prevKernel) + (userTicks - _prevUser);
+            if (total > 0) cpu = Math.Clamp(100.0 * (1.0 - (double)idleDelta / total), 0, 100);
+        }
+        _prevIdle = idleTicks; _prevKernel = kernelTicks; _prevUser = userTicks;
+
+        var mem = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
+        GlobalMemoryStatusEx(ref mem);
+
+        var power = new SystemPowerStatus();
+        GetSystemPowerStatus(ref power);
+
+        var drives = DriveInfo.GetDrives()
+            .Where(d => d.IsReady && d.DriveType == DriveType.Fixed)
+            .Select(d => new
+            {
+                name = d.Name,
+                freeGb = Math.Round(d.AvailableFreeSpace / 1024d / 1024d / 1024d, 1),
+                totalGb = Math.Round(d.TotalSize / 1024d / 1024d / 1024d, 1)
+            }).ToArray();
+
+        var up = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Any(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up &&
+                      n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback);
+
+        return new
+        {
+            cpu = Math.Round(cpu, 0),
+            memory = mem.MemoryLoad,
+            memoryUsedGb = Math.Round((mem.TotalPhys - mem.AvailPhys) / 1024d / 1024d / 1024d, 1),
+            memoryTotalGb = Math.Round(mem.TotalPhys / 1024d / 1024d / 1024d, 1),
+            battery = power.BatteryLifePercent == 255 ? (int?)null : power.BatteryLifePercent,
+            charging = power.ACLineStatus == 1,
+            batterySaver = power.SystemStatusFlag == 1,
+            drives,
+            network = up,
+            volume = Audio.GetVolume(),
+            muted = Audio.GetMute(),
+            brightness = Brightness.Get()
+        };
+    }
+
+    private static ulong ToU(FileTime ft) => ((ulong)ft.High << 32) | ft.Low;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileTime { public uint Low; public uint High; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryStatus
+    {
+        public uint Length;
+        public uint MemoryLoad;
+        public ulong TotalPhys;
+        public ulong AvailPhys;
+        public ulong TotalPageFile;
+        public ulong AvailPageFile;
+        public ulong TotalVirtual;
+        public ulong AvailVirtual;
+        public ulong AvailExtendedVirtual;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SystemPowerStatus
+    {
+        public byte ACLineStatus;
+        public byte BatteryFlag;
+        public byte BatteryLifePercent;
+        public byte SystemStatusFlag;
+        public int BatteryLifeTime;
+        public int BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll")] private static extern bool GetSystemTimes(out FileTime idle, out FileTime kernel, out FileTime user);
+    [DllImport("kernel32.dll")] private static extern bool GlobalMemoryStatusEx(ref MemoryStatus lpBuffer);
+    [DllImport("kernel32.dll")] private static extern bool GetSystemPowerStatus(ref SystemPowerStatus sps);
+}
+
+internal static class Wallpaper
+{
+    public static string Path()
+    {
+        var transcoded = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Microsoft", "Windows", "Themes", "TranscodedWallpaper");
+        if (File.Exists(transcoded)) return transcoded;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop");
+            var value = key?.GetValue("WallPaper") as string;
+            if (!string.IsNullOrWhiteSpace(value) && File.Exists(value)) return value;
+        }
+        catch { }
+        return "";
+    }
+
+    public static void Set(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+        SystemParametersInfo(20, 0, path, 0x01 | 0x02);
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, string pvParam, uint fWinIni);
+}
+
+internal static class WindowList
+{
+    public static List<object> All()
+    {
+        var list = new List<object>();
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd)) return true;
+            var len = GetWindowTextLength(hwnd);
+            if (len == 0) return true;
+            var ex = GetWindowLong(hwnd, -20);
+            if ((ex & 0x80) != 0) return true; // TOOLWINDOW
+            if (IsCloaked(hwnd)) return true;
+            var sb = new StringBuilder(len + 1);
+            GetWindowText(hwnd, sb, sb.Capacity);
+            var title = sb.ToString();
+            if (string.IsNullOrWhiteSpace(title)) return true;
+            if (title is "Taher" or "Taher Settings" or "Program Manager") return true;
+            GetWindowThreadProcessId(hwnd, out var pid);
+            string proc = "";
+            try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { }
+            list.Add(new { hwnd = hwnd.ToInt64().ToString(), title, process = proc });
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    public static void Activate(string hwndText)
+    {
+        if (!long.TryParse(hwndText, out var n)) return;
+        var hwnd = new IntPtr(n);
+        if (IsIconic(hwnd)) ShowWindow(hwnd, 9);
+        var fore = GetForegroundWindow();
+        var thisThread = GetCurrentThreadId();
+        var foreThread = GetWindowThreadProcessId(fore, out _);
+        AttachThreadInput(thisThread, foreThread, true);
+        SetForegroundWindow(hwnd);
+        AttachThreadInput(thisThread, foreThread, false);
+    }
+
+    private static bool IsCloaked(IntPtr hwnd)
+    {
+        try
+        {
+            var cloaked = 0;
+            var hr = DwmGetWindowAttribute(hwnd, 14, out cloaked, sizeof(int));
+            return hr == 0 && cloaked != 0;
+        }
+        catch { return false; }
+    }
+
+    private delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+    [DllImport("user32.dll")] private static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+}
+
+internal static class AppIndex
+{
+    public static List<object> All()
+    {
+        var apps = new List<AppEntry>();
+        var roots = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu)
+        };
+        foreach (var root in roots)
+        {
+            if (!Directory.Exists(root)) continue;
+            foreach (var file in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (name.Contains("uninstall", StringComparison.OrdinalIgnoreCase)) continue;
+                apps.Add(new AppEntry(name, file));
+            }
+        }
+        return apps
+            .GroupBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(400)
+            .Select(a => (object)new { name = a.Name, target = a.Target, kind = "app" })
+            .ToList();
+    }
+
+    private sealed record AppEntry(string Name, string Target);
+
+    public static void SetWallpaper(string path)
+    {
+        Wallpaper.Set(path);
+    }
+
+    public static void Launch(string target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return;
+        Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
+    }
+}
+
+internal static class Media
+{
+    public static async Task<object> Read()
+    {
+        try
+        {
+            var mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            var session = mgr.GetCurrentSession();
+            if (session == null) return new { playing = false };
+            var props = await session.TryGetMediaPropertiesAsync();
+            var info = session.GetPlaybackInfo();
+            var timeline = session.GetTimelineProperties();
+            return new
+            {
+                playing = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+                title = props.Title,
+                artist = props.Artist,
+                album = props.AlbumTitle,
+                position = timeline.Position.TotalSeconds,
+                duration = timeline.EndTime.TotalSeconds,
+                app = session.SourceAppUserModelId
+            };
+        }
+        catch (Exception ex)
+        {
+            return new { playing = false, error = ex.Message };
+        }
+    }
+
+    public static async Task Control(string action)
+    {
+        try
+        {
+            var mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            var session = mgr.GetCurrentSession();
+            if (session == null) return;
+            if (action == "playpause") await session.TryTogglePlayPauseAsync();
+            else if (action == "next") await session.TrySkipNextAsync();
+            else if (action == "prev") await session.TrySkipPreviousAsync();
+        }
+        catch { }
+    }
+}
+
+internal static class Brightness
+{
+    public static int? Get()
+    {
+        try
+        {
+            using var searcher = new ManagementObjectSearcher("root\\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
+            foreach (ManagementObject obj in searcher.Get())
+                return Convert.ToInt32(obj["CurrentBrightness"]);
+        }
+        catch { }
+        return null;
+    }
+
+    public static void Set(int value)
+    {
+        value = Math.Clamp(value, 0, 100);
+        try
+        {
+            using var searcher = new ManagementObjectSearcher("root\\WMI", "SELECT * FROM WmiMonitorBrightnessMethods");
+            foreach (ManagementObject obj in searcher.Get())
+                obj.InvokeMethod("WmiSetBrightness", new object[] { 1, value });
+        }
+        catch { }
+    }
+}
+
+internal static class Audio
+{
+    public static double GetVolume()
+    {
+        try
+        {
+            var vol = Endpoint();
+            vol.GetMasterVolumeLevelScalar(out var level);
+            return Math.Round(level, 3);
+        }
+        catch { return 0.5; }
+    }
+
+    public static bool GetMute()
+    {
+        try
+        {
+            Endpoint().GetMute(out var mute);
+            return mute;
+        }
+        catch { return false; }
+    }
+
+    public static void SetVolume(double value)
+    {
+        try { Endpoint().SetMasterVolumeLevelScalar((float)Math.Clamp(value, 0, 1), Guid.Empty); } catch { }
+    }
+
+    public static void SetMute(bool mute)
+    {
+        try { Endpoint().SetMute(mute, Guid.Empty); } catch { }
+    }
+
+    private static IAudioEndpointVolume Endpoint()
+    {
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+        enumerator.GetDefaultAudioEndpoint(0, 1, out var device);
+        var iid = typeof(IAudioEndpointVolume).GUID;
+        device.Activate(ref iid, 23, IntPtr.Zero, out var obj);
+        return (IAudioEndpointVolume)obj;
+    }
+
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    private class MMDeviceEnumerator { }
+
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceEnumerator
+    {
+        int NotImpl1();
+        [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDevice
+    {
+        [PreserveSig] int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+    }
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioEndpointVolume
+    {
+        int RegisterControlChangeNotify(IntPtr pNotify);
+        int UnregisterControlChangeNotify(IntPtr pNotify);
+        int GetChannelCount(out uint pnChannelCount);
+        int SetMasterVolumeLevel(float fLevelDB, Guid pguidEventContext);
+        int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+        int GetMasterVolumeLevel(out float pfLevelDB);
+        int GetMasterVolumeLevelScalar(out float pfLevel);
+        int SetChannelVolumeLevel(uint nChannel, float fLevelDB, Guid pguidEventContext);
+        int SetChannelVolumeLevelScalar(uint nChannel, float fLevel, Guid pguidEventContext);
+        int GetChannelVolumeLevel(uint nChannel, out float pfLevelDB);
+        int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+        int GetMute(out bool pbMute);
+    }
+}
