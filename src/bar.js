@@ -416,6 +416,9 @@ async function boot() {
     applyPalette(next.palette);
     applyTheme();
     document.body.classList.toggle("bar-bottom", state.bar === "bottom");
+    // A panel for a widget that was just removed would otherwise stay open,
+    // including after Settings closes and the pointer is already off the bar.
+    if (widgetOpen && !window.TaherWidgets.widgetPlaced(widgetOpen, state)) closeWidget();
     renderWidgets();
     renderPill();
     if (panelOpen) renderPanel();

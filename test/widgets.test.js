@@ -35,3 +35,23 @@ test("account widgets are marked so a missing key stays not connected", () => {
   assert.equal(stripe.source, "account");
   assert.equal(cpu.source, "local");
 });
+
+test("a removed widget is no longer treated as placed on the bar", () => {
+  const { widgetPlaced } = require("../src/widget-catalog");
+  assert.equal(widgetPlaced("stripe", { widgetsLeft: ["cpu", "stripe"], widgetsRight: [] }), true);
+  assert.equal(widgetPlaced("stripe", { widgetsLeft: ["cpu"], widgetsRight: ["weather"] }), false);
+});
+
+test("filtering widgets hides category groups that have no matching rows", () => {
+  const { widgetFilterGroups } = require("../src/widget-catalog");
+  const groups = widgetFilterGroups(WIDGETS, "Stripe");
+  const finance = groups.find((group) => group.name === "Finance");
+  const developer = groups.find((group) => group.name === "Developer");
+  assert.deepEqual(finance.rows.map((row) => row.id), ["stripe", "stripe-chart"]);
+  assert.equal(finance.hidden, false);
+  assert.equal(developer.hidden, true);
+  assert.equal(developer.rows.length, 0);
+  const cleared = widgetFilterGroups(WIDGETS, "");
+  assert.equal(cleared.every((group) => group.hidden === false), true);
+  assert.equal(cleared.find((group) => group.name === "Developer").rows.length, 9);
+});

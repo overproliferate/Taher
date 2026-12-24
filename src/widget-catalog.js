@@ -136,6 +136,27 @@ function widgetById(id) {
   return WIDGET_BY_ID[id] || null;
 }
 
-const catalogApi = { WIDGETS, WIDGET_BY_ID, widgetById };
+function widgetPlaced(id, state) {
+  if (!id) return false;
+  return (state?.widgetsLeft || []).includes(id) || (state?.widgetsRight || []).includes(id);
+}
+
+function widgetFilterGroups(widgets, query) {
+  const q = String(query || "").trim().toLowerCase();
+  const groups = [];
+  for (const item of widgets || []) {
+    let group = groups.find((entry) => entry.name === item.group);
+    if (!group) {
+      group = { name: item.group, rows: [], hidden: false };
+      groups.push(group);
+    }
+    const hay = `${item.name} ${item.id}`.toLowerCase();
+    if (!q || hay.includes(q)) group.rows.push(item);
+  }
+  for (const group of groups) group.hidden = Boolean(q) && group.rows.length === 0;
+  return groups;
+}
+
+const catalogApi = { WIDGETS, WIDGET_BY_ID, widgetById, widgetPlaced, widgetFilterGroups };
 if (typeof module !== "undefined" && module.exports) module.exports = catalogApi;
 if (typeof window !== "undefined") window.TaherWidgets = catalogApi;

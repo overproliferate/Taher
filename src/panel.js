@@ -761,9 +761,16 @@ scrim.addEventListener("change", async (e) => {
 
 scrim.addEventListener("input", async (e) => {
   if (e.target.id === "widget-filter") {
-    const q = e.target.value.trim().toLowerCase();
-    document.querySelectorAll(".widget-row").forEach((row) => {
-      row.hidden = q && !row.dataset.widgetName.includes(q);
+    const groups = window.TaherWidgets.widgetFilterGroups(window.TaherWidgets.WIDGETS, e.target.value);
+    const visible = new Map(groups.map((group) => [group.name, group]));
+    document.querySelectorAll(".widget-group").forEach((groupEl) => {
+      const group = visible.get(groupEl.dataset.group);
+      const ids = new Set((group?.rows || []).map((row) => row.id));
+      groupEl.hidden = !group || group.hidden;
+      groupEl.querySelectorAll(".widget-row").forEach((row) => {
+        const id = row.querySelector("[data-left]")?.dataset.left;
+        row.hidden = !ids.has(id);
+      });
     });
     return;
   }

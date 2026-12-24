@@ -248,6 +248,7 @@ body.bar-bottom.widget-open .stage {
   font-size: 14px;
 }
 .widget-row[hidden] { display: none; }
+.widget-group[hidden] { display: none; }
 .sheet.settings-grid { width: min(720px, calc(100vw - 32px)); }
 
 body.theme-light {
