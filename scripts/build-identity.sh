@@ -16,6 +16,10 @@ cp "$ROOT/build/identity/AppxManifest.xml" "$WORK/layout/AppxManifest.xml"
 rsvg-convert -w 50 -h 50 "$ROOT/assets/icon.svg" -o "$WORK/layout/Assets/StoreLogo.png"
 rsvg-convert -w 44 -h 44 "$ROOT/assets/icon.svg" -o "$WORK/layout/Assets/Square44x44Logo.png"
 rsvg-convert -w 150 -h 150 "$ROOT/assets/icon.svg" -o "$WORK/layout/Assets/Square150x150Logo.png"
+# Sparse packages resolve these logo paths from the external location, which is the app folder.
+rm -rf "$ROOT/resources/identity-assets"
+mkdir -p "$ROOT/resources/identity-assets"
+cp "$WORK/layout/Assets/"*.png "$ROOT/resources/identity-assets/"
 openssl req -x509 -newkey rsa:2048 -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -days 3650 -nodes -subj "/CN=Taher" >/dev/null 2>&1
 openssl pkcs12 -export -out "$WORK/taher-identity.pfx" -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -passout pass:taher-identity >/dev/null 2>&1
 cp "$WORK/cert.pem" "$OUT/taher-identity.cer"

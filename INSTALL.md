@@ -20,6 +20,7 @@ Do this on the laptop yourself. Nothing here installs Taher remotely.
 
 1. Run `Taher-Portable-1.0.0.exe`.
 2. No install folder is required. Quit the same way as the installed app.
+3. The first launch trusts Taher's identity certificate for the current user and registers the per-user identity package, so the helper can ask for notification access. To remove that package later, run `Get-AppxPackage -Name Taher.Identity | Remove-AppxPackage` in PowerShell.
 
 ## Everyday use
 
@@ -52,7 +53,7 @@ If the taskbar is still missing:
 3. Run `TaherRestore.exe` from the install folder, usually `resources\helper\TaherRestore.exe`.
 4. If needed, restart Windows Explorer from Task Manager.
 
-Uninstalling Taher from Windows Settings restores the taskbar and removes the per-user startup entry.
+Uninstalling Taher from Windows Settings restores the taskbar, removes the per-user startup entry, and removes the per-user identity package and the Taher certificate that setup trusted for this user.
 
 ## Screenshots
 
@@ -62,7 +63,7 @@ The comparison screenshots were taken on a Linux desktop with Starry Night as th
 
 - It does not replace Windows itself, change Winlogon, or modify Windows system files. It is a per-user add-on that starts at that user's sign-in, hides the taskbar while it runs, and draws Taher on top of the real desktop. Setup is not a machine-wide install.
 - Now playing uses whatever Windows already knows is playing. If nothing is reporting playback, the pill stays on the clock.
-- Windows notifications, including phone notifications mirrored by Phone Link, appear in Taher only after notification access is granted. Setup registers a per-user identity package for the current user so the unpackaged helper can ask for that access. Uninstall removes that package. If access is missing, Settings says so and Taher does not invent notifications. Phone Link must be paired on the laptop for a Samsung phone's notifications to reach Windows.
+- Windows notifications, including phone notifications mirrored by Phone Link, appear in Taher only after notification access is granted. The helper is an unpackaged exe, and Windows gives `UserNotificationListener` access only to a process with package identity. Setup, or the first portable launch, registers a per-user sparse identity package for the current user. That package declares the `userNotificationListener` capability and points at the installed helper. It does not replace the Windows shell, change Winlogon, or modify Windows system files. Uninstall removes the package. If access is missing, Settings says so and Taher does not invent notifications. Phone Link must be paired on the laptop for a Samsung phone's notifications to reach Windows. This registration has not been tested on a real Windows laptop.
 - Windows may still show its own toast beside Taher's panel. Taher does not change Focus Assist or other Windows notification settings. To hide the Windows banner while leaving the notification readable, turn off banners for that app in Windows Settings, System, Notifications.
 - A login code in a notification expands the center pill into a Login code panel with a Copy button. The code is read from the notification text.
 - Weather stays blank until a city is set in Settings. It then uses Open-Meteo and does not invent a temperature.

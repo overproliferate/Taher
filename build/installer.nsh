@@ -28,7 +28,7 @@
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "taher"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Taher"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "taher"
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-AppxPackage -Name Taher.Identity | Remove-AppxPackage"'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-AppxPackage -Name Taher.Identity | Remove-AppxPackage; Get-ChildItem Cert:\CurrentUser\TrustedPeople | Where-Object { $$_.Subject -eq ''CN=Taher'' } | Remove-Item"'
   ; Stop Taher first so it cannot hide the taskbar again after restore.
   nsExec::ExecToLog 'taskkill /IM Taher.exe /F'
   nsExec::ExecToLog 'taskkill /IM TaherHelper.exe /F'

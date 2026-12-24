@@ -29,7 +29,7 @@ Taher is built so a missing taskbar cannot stick.
 
 - Quit from the tray icon, from Settings, or with **Ctrl+Alt+Shift+Q**.
 - Quitting, crashing, or uninstalling restores the Windows taskbar.
-- Uninstalling also removes the per-user startup entry.
+- Uninstalling also removes the per-user startup entry and the per-user identity package used for notification access.
 - `TaherRestore.exe` puts the taskbar back even if Taher is not running.
 
 ## Install

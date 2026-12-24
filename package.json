@@ -24,6 +24,13 @@
       "assets/**/*",
       "package.json"
     ],
+    "extraFiles": [
+      {
+        "from": "resources/identity-assets",
+        "to": "Assets",
+        "filter": ["StoreLogo.png", "Square44x44Logo.png", "Square150x150Logo.png"]
+      }
+    ],
     "extraResources": [
       {
         "from": "resources/helper",
