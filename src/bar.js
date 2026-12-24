@@ -157,12 +157,40 @@ function widgetLabel(id) {
   return `${icon}<span>${widgetCatalog[id] || id}</span>`;
 }
 
+const appIcons = {
+  explorer: `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6.2h5.1l1.3 1.5H17v7.6a1.4 1.4 0 0 1-1.4 1.4H4.4A1.4 1.4 0 0 1 3 15.3V6.2z" fill="#f5c451"/><path d="M3 5.2A1.4 1.4 0 0 1 4.4 3.8h3.3L9 5.4H4.4A1.4 1.4 0 0 0 3 6.8V5.2z" fill="#ffe08a"/></svg>`,
+  browser: `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="#3b82f6"/><path d="M3.2 10h13.6M10 2.8c2.2 2.2 2.2 12.2 0 14.4M10 2.8C7.8 5 7.8 15 10 17.2" stroke="#dbeafe" stroke-width="1.2" fill="none"/></svg>`,
+  terminal: `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.4" y="3.4" width="15.2" height="13.2" rx="2.2" fill="#1f2937" stroke="#94a3b8" stroke-width="1.2"/><path d="M5.4 7.4 8 10l-2.6 2.6M9.4 13.2h5" stroke="#86efac" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  mail: `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.6" y="4.4" width="14.8" height="11.2" rx="2" fill="#60a5fa"/><path d="M3.4 5.6 10 10.6l6.6-5" stroke="#eff6ff" stroke-width="1.4" fill="none" stroke-linecap="round"/></svg>`,
+  settings: `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.3" fill="#e5e7eb"/><path d="M10 2.8v2.1M10 15.1v2.1M2.8 10h2.1M15.1 10h2.1M4.9 4.9l1.5 1.5M13.6 13.6l1.5 1.5M15.1 4.9l-1.5 1.5M6.4 13.6l-1.5 1.5" stroke="#e5e7eb" stroke-width="1.5" stroke-linecap="round"/></svg>`
+};
+
+const pinnedApps = [
+  { id: "explorer", name: "File Explorer", target: "explorer" },
+  { id: "browser", name: "Browser", target: "msedge" },
+  { id: "terminal", name: "Terminal", target: "wt" },
+  { id: "mail", name: "Mail", target: "outlookmail:" },
+  { id: "settings", name: "Settings", target: "ms-settings:" }
+];
+
+function appRow() {
+  const row = document.createElement("div");
+  row.className = "pill apps hit";
+  row.title = "Apps";
+  row.innerHTML = pinnedApps.map((app) => `
+    <button class="app-icon" data-launch="${app.target}" type="button" title="${app.name}">${appIcons[app.id]}</button>
+  `).join("");
+  return row;
+}
+
 function renderWidgets() {
   const paint = (el, ids) => {
     el.innerHTML = ids.map((id) => `<button class="pill hit ${id}" data-widget="${id}" type="button">${widgetLabel(id)}</button>`).join("");
   };
   paint($("left"), state.widgetsLeft || []);
-  paint($("right"), state.widgetsRight || []);
+  const rightIds = (state.widgetsRight || []).filter((id) => !(id === "clock" && (state.widgetsRight || []).includes("weather")));
+  paint($("right"), rightIds);
+  $("right").appendChild(appRow());
   const start = document.createElement("button");
   start.className = "pill hit icon-only";
   start.type = "button";
@@ -170,6 +198,20 @@ function renderWidgets() {
   start.title = "Start search";
   start.innerHTML = icons.start;
   $("right").appendChild(start);
+  const spot = document.createElement("button");
+  spot.className = "pill hit icon-only";
+  spot.type = "button";
+  spot.dataset.action = "spotlight";
+  spot.title = "Spotlight search";
+  spot.innerHTML = `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.2" stroke="#f7f9fc" stroke-width="1.5"/><path d="M10.2 10.2 13.4 13.4" stroke="#f7f9fc" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+  $("right").appendChild(spot);
+  const aiBtn = document.createElement("button");
+  aiBtn.className = "pill hit icon-only";
+  aiBtn.type = "button";
+  aiBtn.dataset.action = "ai";
+  aiBtn.title = "AI";
+  aiBtn.innerHTML = `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2 9.1 5.6 12.6 6.7 9.1 7.8 8 11.2 6.9 7.8 3.4 6.7 6.9 5.6 8 2.2z" fill="#f7f9fc"/><path d="M12.4 10.2 13 12l1.8.6L13 13.2 12.4 15 11.8 13.2 10 12.6 11.8 12 12.4 10.2z" fill="#c4b5fd"/></svg>`;
+  $("right").appendChild(aiBtn);
   const gear = document.createElement("button");
   gear.className = "pill hit icon-only";
   gear.type = "button";
@@ -320,6 +362,15 @@ async function boot() {
   $("hint").classList.add("show");
   setTimeout(() => $("hint").classList.remove("show"), 6000);
 
+  window.taher.on("pill-message", (msg) => {
+    message = {
+      from: msg.from || "Taher",
+      body: msg.body || "",
+      until: Date.now() + Math.max(3, Number(msg.seconds) || 8) * 1000
+    };
+    renderPill();
+  });
+
   window.taher.on("state", (next) => {
     state = { ...state, ...next };
     applyPalette(next.palette);
@@ -404,8 +455,16 @@ document.body.addEventListener("click", async (e) => {
   }
   if (!e.target.closest("#pop")) $("pop").classList.remove("open");
 
+  const launch = e.target.closest("[data-launch]");
+  if (launch) {
+    window.taher.command("launch", { target: launch.dataset.launch });
+    return;
+  }
+
   const action = e.target.closest("[data-action]");
   if (action?.dataset.action === "start") window.taher.openPanel("start");
+  if (action?.dataset.action === "spotlight") window.taher.openPanel("spotlight");
+  if (action?.dataset.action === "ai") window.taher.openPanel("ai");
   if (action?.dataset.action === "settings") window.taher.openPanel("settings");
 
   const mediaBtn = e.target.closest("[data-media]");

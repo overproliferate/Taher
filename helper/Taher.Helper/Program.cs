@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -146,6 +148,9 @@ internal static class Program
                     break;
                 case "apps":
                     Reply(root, new { apps = AppIndex.All() });
+                    break;
+                case "search-index":
+                    Reply(root, SearchIndex.Find(root.TryGetProperty("query", out var sq) ? sq.GetString() ?? "" : ""));
                     break;
                 case "launch":
                     AppIndex.Launch(root.GetProperty("target").GetString() ?? "");
@@ -587,6 +592,12 @@ internal static class Wallpaper
 
 internal static class WindowList
 {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
     public static List<object> All()
     {
         var list = new List<object>();
@@ -606,7 +617,9 @@ internal static class WindowList
             GetWindowThreadProcessId(hwnd, out var pid);
             string proc = "";
             try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { }
-            list.Add(new { hwnd = hwnd.ToInt64().ToString(), title, process = proc });
+            // Live thumbnails for the first windows. Later cards still show the icon and title.
+            var preview = list.Count < 8 ? CapturePreview(hwnd) : null;
+            list.Add(new { hwnd = hwnd.ToInt64().ToString(), title, process = proc, preview });
             return true;
         }, IntPtr.Zero);
         return list;
@@ -623,6 +636,57 @@ internal static class WindowList
         AttachThreadInput(thisThread, foreThread, true);
         SetForegroundWindow(hwnd);
         AttachThreadInput(thisThread, foreThread, false);
+    }
+
+    private static string? CapturePreview(IntPtr hwnd)
+    {
+        try
+        {
+            if (!GetWindowRect(hwnd, out var rect)) return null;
+            var width = rect.Right - rect.Left;
+            var height = rect.Bottom - rect.Top;
+            if (width < 40 || height < 40 || width > 8000 || height > 8000) return null;
+            using var full = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(full))
+            {
+                var hdc = g.GetHdc();
+                var printed = PrintWindow(hwnd, hdc, 2);
+                if (!printed) printed = PrintWindow(hwnd, hdc, 0);
+                g.ReleaseHdc(hdc);
+                if (!printed) return null;
+            }
+            if (LooksBlank(full)) return null;
+            var thumbW = 320;
+            var thumbH = Math.Max(1, height * thumbW / width);
+            if (thumbH > 200) { thumbH = 200; thumbW = Math.Max(1, width * thumbH / height); }
+            using var thumb = new Bitmap(full, thumbW, thumbH);
+            using var ms = new MemoryStream();
+            var codec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
+            using var parms = new EncoderParameters(1);
+            parms.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 62L);
+            thumb.Save(ms, codec, parms);
+            return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool LooksBlank(Bitmap bmp)
+    {
+        var dark = 0;
+        var samples = 0;
+        for (var y = 4; y < bmp.Height; y += Math.Max(8, bmp.Height / 8))
+        {
+            for (var x = 4; x < bmp.Width; x += Math.Max(8, bmp.Width / 8))
+            {
+                var c = bmp.GetPixel(x, y);
+                samples++;
+                if (c.R < 8 && c.G < 8 && c.B < 8) dark++;
+            }
+        }
+        return samples > 0 && dark == samples;
     }
 
     private static bool IsCloaked(IntPtr hwnd)
@@ -651,6 +715,8 @@ internal static class WindowList
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out Rect lpRect);
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
 }
 
 internal static class AppIndex
@@ -841,5 +907,46 @@ internal static class Audio
         int GetChannelVolumeLevelScalar(uint nChannel, out float pfLevel);
         int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
         int GetMute(out bool pbMute);
+    }
+}
+
+internal static class SearchIndex
+{
+    public static object Find(string query)
+    {
+        var files = new List<object>();
+        var text = (query ?? "").Trim();
+        if (text.Length == 0) return new { ok = false, files };
+        try
+        {
+            var safe = text.Replace("'", "''").Replace("%", "").Replace("_", "").Replace("[", "");
+            if (safe.Length == 0) return new { ok = false, files };
+            var sql = "SELECT TOP 12 System.ItemPathDisplay, System.FileName, System.ItemType FROM SYSTEMINDEX WHERE System.FileName LIKE '%" + safe + "%'";
+            var connType = Type.GetTypeFromProgID("ADODB.Connection");
+            if (connType == null) return new { ok = false, files };
+            dynamic conn = Activator.CreateInstance(connType)!;
+            conn.Open("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';");
+            dynamic rs = conn.Execute(sql);
+            while (rs != null && !rs.EOF)
+            {
+                string itemPath = Convert.ToString(rs.Fields["System.ItemPathDisplay"].Value) ?? "";
+                string name = Convert.ToString(rs.Fields["System.FileName"].Value) ?? Path.GetFileName(itemPath);
+                string itemType = Convert.ToString(rs.Fields["System.ItemType"].Value) ?? "";
+                if (!string.IsNullOrWhiteSpace(itemPath))
+                {
+                    var kind = itemType.Contains("directory", StringComparison.OrdinalIgnoreCase) || Directory.Exists(itemPath) ? "folder" : "file";
+                    files.Add(new { path = itemPath, name, kind, source = "index" });
+                }
+                rs.MoveNext();
+                if (files.Count >= 12) break;
+            }
+            try { rs?.Close(); } catch { }
+            try { conn.Close(); } catch { }
+            return new { ok = files.Count > 0, files };
+        }
+        catch
+        {
+            return new { ok = false, files };
+        }
     }
 }

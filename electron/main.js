@@ -1,4 +1,7 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, globalShortcut } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, globalShortcut, shell, safeStorage } = require("electron");
+const ai = require("./ai");
+const crypto = require("crypto");
+const { createAgentServer, HOST } = require("./agent");
 const { spawn, execFile, execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
@@ -25,7 +28,12 @@ const defaultState = () => ({
   wallpaper: "system",
   name: os.userInfo().username || "there",
   widgetsLeft: ["disk", "memory", "network", "cpu"],
-  widgetsRight: ["battery", "volume", "weather", "clock"],
+  widgetsRight: ["battery", "volume", "weather"],
+  spotlightShortcut: "Control+Space",
+  searchFolders: ["Desktop", "Documents", "Downloads", "Pictures"],
+  aiProvider: "grok",
+  aiModels: {},
+  aiInterface: true,
   todos: [
     { id: "t1", text: "Book the train", done: false },
     { id: "t2", text: "Mail the train tickets", done: false }
@@ -66,6 +74,11 @@ function loadState() {
     state = defaultState();
   }
   if (!state.name) state.name = os.userInfo().username || "there";
+  // Older saves kept a second clock beside the weather pill. Keep one weather/clock pill.
+  if (Array.isArray(state.widgetsRight) && state.widgetsRight.includes("weather") && state.widgetsRight.includes("clock")) {
+    state.widgetsRight = state.widgetsRight.filter((id) => id !== "clock");
+    saveState();
+  }
 }
 
 function saveState() {
@@ -185,12 +198,373 @@ function helperCommand(cmd, payload = {}) {
     const timer = setTimeout(() => {
       pending.delete(id);
       resolve({ ok: false, error: "timeout" });
-    }, 4000);
+    }, cmd === "windows" ? 8000 : 4000);
     pending.set(id, {
       resolve: (value) => { clearTimeout(timer); resolve(value); }
     });
     helper.stdin.write(JSON.stringify({ id, cmd, ...payload }) + "\n");
   });
+}
+
+let spotlightRegistered = false;
+
+function registerShortcuts() {
+  globalShortcut.unregisterAll();
+  const wanted = String(state?.spotlightShortcut || "Control+Space").trim() || "Control+Space";
+  spotlightRegistered = globalShortcut.register(wanted, () => openPanel("spotlight"));
+  const altOk = globalShortcut.register("Control+Alt+Tab", () => openPanel("alttab"));
+  globalShortcut.register("Control+Alt+Shift+Q", () => quitApp());
+  if (!spotlightRegistered || !altOk) {
+    console.error("Taher shortcut registration failed", { spotlight: wanted, spotlightRegistered, altOk });
+  }
+  return spotlightRegistered;
+}
+
+function folderPath(name) {
+  const raw = String(name || "").trim();
+  if (!raw) return "";
+  if (path.isAbsolute(raw)) return raw;
+  const home = os.homedir();
+  const map = {
+    desktop: path.join(home, "Desktop"),
+    documents: path.join(home, "Documents"),
+    downloads: path.join(home, "Downloads"),
+    pictures: path.join(home, "Pictures")
+  };
+  return map[raw.toLowerCase()] || path.join(home, raw);
+}
+
+const SKIP_DIRS = new Set(["node_modules", ".git", "AppData", "Application Data", ".cache", ".local"]);
+let fileCache = { at: 0, key: "", files: [] };
+
+function collectFiles() {
+  const folders = (state.searchFolders || ["Desktop", "Documents", "Downloads", "Pictures"]).map(folderPath).filter(Boolean);
+  const key = folders.join("|");
+  if (fileCache.key === key && Date.now() - fileCache.at < 20000) return fileCache.files;
+  const files = [];
+  const walk = (dir, depth) => {
+    if (files.length >= 4000 || depth > 4) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (files.length >= 4000) return;
+      if (entry.name.startsWith(".")) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        files.push({ path: full, name: entry.name, kind: "folder" });
+        walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        files.push({ path: full, name: entry.name, kind: "file" });
+      }
+    }
+  };
+  for (const dir of folders) {
+    if (fs.existsSync(dir)) walk(dir, 0);
+  }
+  fileCache = { at: Date.now(), key, files };
+  return files;
+}
+
+function scanFolders(query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return [];
+  return collectFiles()
+    .filter((f) => f.name.toLowerCase().includes(q))
+    .slice(0, 12)
+    .map((f) => ({ ...f, source: "scan" }));
+}
+
+async function searchFiles(query) {
+  const q = String(query || "").trim();
+  if (!q) return { files: [], source: "none" };
+  if (isWin) {
+    const indexed = await helperCommand("search-index", { query: q });
+    if (indexed && Array.isArray(indexed.files) && indexed.files.length) {
+      return { files: indexed.files.slice(0, 12), source: "index" };
+    }
+  }
+  return { files: scanFolders(q), source: "scan" };
+}
+
+function filePreview(filePath) {
+  const full = path.resolve(String(filePath || ""));
+  if (!full || !fs.existsSync(full)) return { ok: false };
+  const stat = fs.statSync(full);
+  const ext = path.extname(full).toLowerCase();
+  const image = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].includes(ext);
+  let preview = null;
+  if (image && stat.isFile() && stat.size < 4_000_000) {
+    const buf = fs.readFileSync(full);
+    const mime = ext === ".png" ? "image/png" : ext === ".gif" ? "image/gif" : ext === ".webp" ? "image/webp" : ext === ".bmp" ? "image/bmp" : "image/jpeg";
+    preview = `data:${mime};base64,${buf.toString("base64")}`;
+  }
+  return {
+    ok: true,
+    name: path.basename(full),
+    path: full,
+    kind: stat.isDirectory() ? "Folder" : (ext ? ext.slice(1).toUpperCase() + " file" : "File"),
+    size: stat.isDirectory() ? "" : formatSize(stat.size),
+    modified: stat.mtime.toLocaleString(),
+    preview
+  };
+}
+
+function formatSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function aiDir() {
+  return app.getPath("userData");
+}
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; }
+}
+
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(value, null, 2));
+}
+
+function keyPath() { return path.join(aiDir(), "ai-keys.json"); }
+function usagePath() { return path.join(aiDir(), "ai-usage.json"); }
+function historyPath() { return path.join(aiDir(), "ai-history.json"); }
+
+function loadKeyRecord() {
+  return readJson(keyPath(), { encrypted: false, keys: {}, hints: {} });
+}
+
+function saveProviderKey(provider, key) {
+  if (!ai.PROVIDERS[provider]) return { ok: false };
+  const record = loadKeyRecord();
+  const trimmed = String(key || "").trim();
+  if (!trimmed) return { ok: false };
+  if (safeStorage.isEncryptionAvailable()) {
+    record.encrypted = true;
+    record.keys[provider] = safeStorage.encryptString(trimmed).toString("base64");
+  } else {
+    record.encrypted = false;
+    record.keys[provider] = Buffer.from(trimmed, "utf8").toString("base64");
+  }
+  record.hints[provider] = ai.maskHint(trimmed);
+  writeJson(keyPath(), record);
+  return { ok: true, hint: record.hints[provider], encrypted: record.encrypted };
+}
+
+function clearProviderKey(provider) {
+  const record = loadKeyRecord();
+  delete record.keys[provider];
+  delete record.hints[provider];
+  writeJson(keyPath(), record);
+  return { ok: true };
+}
+
+function readProviderKey(provider) {
+  const record = loadKeyRecord();
+  const stored = record.keys?.[provider];
+  if (!stored) return "";
+  try {
+    const buf = Buffer.from(stored, "base64");
+    if (record.encrypted && safeStorage.isEncryptionAvailable()) return safeStorage.decryptString(buf);
+    if (!record.encrypted) return buf.toString("utf8");
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function aiStatus() {
+  const record = loadKeyRecord();
+  const events = readJson(usagePath(), []);
+  return {
+    providers: ai.providerList(),
+    defaultProvider: state.aiProvider || "grok",
+    models: state.aiModels || {},
+    hints: record.hints || {},
+    encrypted: !!record.encrypted && safeStorage.isEncryptionAvailable(),
+    usage: ai.summarizeUsage(events),
+    history: readJson(historyPath(), [])
+  };
+}
+
+function recordUsage(provider, parsed) {
+  const events = readJson(usagePath(), []);
+  events.push({
+    provider,
+    at: new Date().toISOString(),
+    inputTokens: parsed.inputTokens,
+    outputTokens: parsed.outputTokens
+  });
+  writeJson(usagePath(), events.slice(-2000));
+}
+
+function appendHistory(entry) {
+  const history = readJson(historyPath(), []);
+  history.push(entry);
+  writeJson(historyPath(), history.slice(-24));
+}
+
+async function runAiChat(payload) {
+  const provider = ai.PROVIDERS[payload.provider] ? payload.provider : (state.aiProvider || "grok");
+  const prompt = String(payload.prompt || "").trim();
+  if (!prompt) return { ok: false, error: "Type a prompt first." };
+  const key = readProviderKey(provider);
+  if (!key) {
+    return { ok: false, needKey: true, error: `Add a ${ai.PROVIDERS[provider].name} API key in Settings.` };
+  }
+  const history = readJson(historyPath(), []).filter((m) => m.provider === provider);
+  const messages = [...history.map((m) => ({ role: m.role, text: m.text })), { role: "user", text: prompt }];
+  const model = (state.aiModels && state.aiModels[provider]) || ai.PROVIDERS[provider].model;
+  const req = ai.buildRequest(provider, messages.slice(-12), key, model);
+  let response;
+  try {
+    response = await fetch(req.url, {
+      method: "POST",
+      headers: req.headers,
+      body: JSON.stringify(req.body)
+    });
+  } catch {
+    return { ok: false, error: "Could not reach the provider." };
+  }
+  let json = null;
+  try { json = await response.json(); } catch { json = null; }
+  const parsed = ai.parseResponse(provider, json || {});
+  if (!response.ok || !parsed.ok) {
+    const message = parsed.error || `Provider returned ${response.status}`;
+    return { ok: false, error: message.replaceAll(key, "••••") };
+  }
+  recordUsage(provider, parsed);
+  appendHistory({ provider, role: "user", text: prompt, at: new Date().toISOString() });
+  appendHistory({ provider, role: "assistant", text: parsed.text, at: new Date().toISOString() });
+  return {
+    ok: true,
+    text: parsed.text,
+    inputTokens: parsed.inputTokens,
+    outputTokens: parsed.outputTokens,
+    usageAvailable: parsed.usageAvailable,
+    usage: ai.summarizeUsage(readJson(usagePath(), [])),
+    history: readJson(historyPath(), [])
+  };
+}
+
+let agentServer = null;
+let agentToken = "";
+
+function agentTokenPath() {
+  return path.join(app.getPath("userData"), "agent-token.txt");
+}
+
+function ensureAgentToken() {
+  const file = agentTokenPath();
+  try {
+    const existing = fs.readFileSync(file, "utf8").trim();
+    if (existing) return existing;
+  } catch { /* create below */ }
+  const token = crypto.randomBytes(24).toString("hex");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, token, { mode: 0o600 });
+  return token;
+}
+
+function publicState() {
+  return {
+    bar: state.bar,
+    widgetsLeft: state.widgetsLeft || [],
+    widgetsRight: state.widgetsRight || [],
+    timerEnds: state.timerEnds || 0,
+    focusEnds: state.focusEnds || 0,
+    todos: state.todos || [],
+    stash: (state.stash || []).map((f) => ({ name: f.name, path: f.path })),
+    aiProvider: state.aiProvider || "grok",
+    usage: ai.summarizeUsage(readJson(usagePath(), [])),
+    aiInterface: state.aiInterface !== false,
+    agentAddress: agentServer?.running ? `${HOST}:${agentServer.port}` : ""
+  };
+}
+
+async function broadcastState() {
+  const wall = await currentWallpaperPath();
+  const palette = wall ? paletteFromImage(wall) : null;
+  const next = { ...state, palette, agentAddress: publicState().agentAddress };
+  if (barWin && !barWin.isDestroyed()) barWin.webContents.send("state", next);
+  if (panelWin && !panelWin.isDestroyed()) panelWin.webContents.send("state", next);
+}
+
+async function syncAgentServer() {
+  if (state.aiInterface === false) {
+    if (agentServer) await agentServer.stop();
+    state.agentAddress = "";
+    return;
+  }
+  agentToken = ensureAgentToken();
+  if (!agentServer) {
+    agentServer = createAgentServer({
+      token: () => agentToken,
+      state: async () => ({ ok: true, ...publicState() }),
+      addTodo: async (body) => {
+        const text = String(body.text || "").trim();
+        if (!text) return { ok: false, error: "text is required" };
+        state.todos = [{ id: String(Date.now()), text, done: false }, ...(state.todos || [])];
+        saveState();
+        await broadcastState();
+        return { ok: true, todos: state.todos };
+      },
+      completeTodo: async (body) => {
+        const id = String(body.id || "");
+        const text = String(body.text || "").trim().toLowerCase();
+        let found = false;
+        state.todos = (state.todos || []).map((todo) => {
+          if ((id && todo.id === id) || (text && todo.text.toLowerCase() === text)) {
+            found = true;
+            return { ...todo, done: true };
+          }
+          return todo;
+        });
+        if (!found) return { ok: false, error: "No matching to-do" };
+        saveState();
+        await broadcastState();
+        return { ok: true, todos: state.todos };
+      },
+      timer: async (body) => {
+        if (body.stop) state.timerEnds = 0;
+        else state.timerEnds = Date.now() + Math.max(1, Number(body.minutes) || 10) * 60000;
+        saveState();
+        await broadcastState();
+        return { ok: true, timerEnds: state.timerEnds };
+      },
+      focus: async (body) => {
+        if (body.stop) state.focusEnds = 0;
+        else state.focusEnds = Date.now() + Math.max(1, Number(body.minutes) || 25) * 60000;
+        saveState();
+        await broadcastState();
+        return { ok: true, focusEnds: state.focusEnds };
+      },
+      notify: async (body) => {
+        const text = String(body.body || "").trim().slice(0, 80);
+        if (!text) return { ok: false, error: "body is required" };
+        if (barWin && !barWin.isDestroyed()) {
+          barWin.webContents.send("pill-message", {
+            from: String(body.from || "Agent").slice(0, 24),
+            body: text,
+            seconds: 8
+          });
+        }
+        return { ok: true };
+      },
+      search: async (body) => {
+        const query = String(body.query || "").trim();
+        const files = await searchFiles(query);
+        return { ok: true, query, files: files.files || [], source: files.source };
+      },
+      ask: async (body) => runAiChat({ provider: body.provider || state.aiProvider, prompt: body.prompt })
+    });
+  }
+  const port = await agentServer.start();
+  state.agentAddress = `${HOST}:${port}`;
+  fs.writeFileSync(path.join(app.getPath("userData"), "agent-endpoint.json"), JSON.stringify({ host: HOST, port }, null, 2));
 }
 
 function mockHelper(cmd) {
@@ -204,10 +578,13 @@ function mockHelper(cmd) {
   }
   if (cmd === "windows") {
     return {
+      sample: true,
       windows: [
-        { hwnd: "1", title: "Notes", process: "notepad" },
-        { hwnd: "2", title: "Files", process: "explorer" },
-        { hwnd: "3", title: "Browser", process: "chrome" }
+        { hwnd: "1", title: "Project notes", process: "notepad", sample: true },
+        { hwnd: "2", title: "Downloads", process: "explorer", sample: true },
+        { hwnd: "3", title: "Starry Night reference", process: "msedge", sample: true },
+        { hwnd: "4", title: "Windows PowerShell", process: "powershell", sample: true },
+        { hwnd: "5", title: "Taher — bar.js", process: "code", sample: true }
       ]
     };
   }
@@ -216,6 +593,10 @@ function mockHelper(cmd) {
       apps: [
         { name: "Notepad", target: "notepad", kind: "app" },
         { name: "Calculator", target: "calc", kind: "app" },
+        { name: "File Explorer", target: "explorer", kind: "app" },
+        { name: "Microsoft Edge", target: "msedge", kind: "app" },
+        { name: "Terminal", target: "wt", kind: "app" },
+        { name: "Mail", target: "outlookmail:", kind: "app" },
         { name: "Settings", target: "ms-settings:", kind: "app" }
       ]
     };
@@ -333,6 +714,8 @@ function createTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Taher settings", click: () => openPanel("settings") },
     { label: "Start search", click: () => openPanel("start") },
+    { label: "Spotlight", click: () => openPanel("spotlight") },
+    { label: "AI", click: () => openPanel("ai") },
     { type: "separator" },
     { label: "Show Windows taskbar", click: async () => {
       state.hideTaskbar = false;
@@ -431,6 +814,7 @@ app.whenReady().then(async () => {
   createTray();
   // Give the helper a moment to become ready, then hide the taskbar.
   setTimeout(() => { applyShell(); }, 600);
+  syncAgentServer().catch((err) => console.error("Taher AI interface failed to start", err.message));
 
   ipcMain.handle("ready", async () => {
     const wall = await currentWallpaperPath();
@@ -438,13 +822,17 @@ app.whenReady().then(async () => {
       state,
       platform: process.platform,
       palette: wall ? paletteFromImage(wall) : null,
-      wallpapers: ["starry-night.jpg", "great-wave.jpg", "water-lilies.jpg", "irises.jpg"]
+      wallpapers: ["starry-night.jpg", "great-wave.jpg", "water-lilies.jpg", "irises.jpg"],
+      spotlightRegistered
     };
   });
   ipcMain.handle("get-state", () => state);
   ipcMain.handle("save-state", async (_e, patch) => {
     state = { ...state, ...patch };
     saveState();
+    if (patch.spotlightShortcut) registerShortcuts();
+    if (patch.searchFolders) fileCache = { at: 0, key: "", files: [] };
+    if (patch.aiInterface !== undefined) await syncAgentServer();
     if (patch.bar || patch.hideTaskbar !== undefined || patch.wallpaper) {
       if (patch.wallpaper && patch.wallpaper !== "system") {
         const file = await currentWallpaperPath();
@@ -458,6 +846,22 @@ app.whenReady().then(async () => {
     return state;
   });
   ipcMain.handle("helper", async (_e, cmd, payload) => helperCommand(cmd, payload));
+  ipcMain.handle("search-files", async (_e, query) => searchFiles(query));
+  ipcMain.handle("file-preview", (_e, filePath) => filePreview(filePath));
+  ipcMain.handle("ai-status", () => aiStatus());
+  ipcMain.handle("ai-save-key", (_e, payload) => saveProviderKey(payload?.provider, payload?.key));
+  ipcMain.handle("ai-clear-key", (_e, provider) => clearProviderKey(provider));
+  ipcMain.handle("ai-chat", async (_e, payload) => runAiChat(payload || {}));
+  ipcMain.handle("ai-clear-history", () => {
+    writeJson(historyPath(), []);
+    return { ok: true, history: [] };
+  });
+  ipcMain.handle("open-path", async (_e, filePath) => {
+    const full = path.resolve(String(filePath || ""));
+    if (!full || !fs.existsSync(full)) return { ok: false };
+    const err = await shell.openPath(full);
+    return { ok: !err, error: err || "" };
+  });
   ipcMain.on("set-ignore", (_e, ignore) => {
     if (barWin && !barWin.isDestroyed()) barWin.setIgnoreMouseEvents(!!ignore, { forward: true });
   });
@@ -476,16 +880,14 @@ app.whenReady().then(async () => {
   screen.on("display-metrics-changed", () => placeBar());
 
   // Backup shortcuts. On Windows the helper also catches the real Win key and Alt+Tab.
-  const startOk = globalShortcut.register("Control+Space", () => openPanel("start"));
-  const altOk = globalShortcut.register("Control+Alt+Tab", () => openPanel("alttab"));
-  globalShortcut.register("Control+Alt+Shift+Q", () => quitApp());
-  if (!startOk || !altOk) console.error("Taher shortcut registration failed", { startOk, altOk });
+  registerShortcuts();
 });
 
 app.on("before-quit", () => {
   quitting = true;
   globalShortcut.unregisterAll();
   restoreTaskbar();
+  if (agentServer) agentServer.stop();
 });
 
 app.on("will-quit", () => {

@@ -10,10 +10,13 @@ This is an independent recreation. It is not affiliated with Oriel.
 - Widget pills sit at both ends. The center pill shows the time, then whatever is happening: now playing, a timer, a calendar event, a login code, or a message.
 - Hover the center pill for weather, timer, focus, stash, to-dos, notifications, and the week.
 - Press the Windows key and type to search apps, files, and settings, evaluate a sum such as `18% of 240`, or run `timer 10 min` or `focus 25`.
-- Alt+Tab shows window cards. Type a letter or two to filter, then release Alt to switch.
+- Press **Ctrl+Space**, or the search button on the bar, for Spotlight: a centered search field with apps, settings, files, calculator, unit conversion, and the same timer and focus commands. Arrow keys move the selection, Enter opens it, and Esc closes it. A selected file shows a preview. Change the shortcut in Settings if Ctrl+Space is already used by an input-language switch.
+- Alt+Tab shows window cards with a preview, an app icon, and the title. Type a letter or two to filter, then release Alt to switch.
 - Quick controls cover Wi-Fi, Bluetooth, sound, brightness, and battery saver.
 - Drop a file on the center pill to stash it.
-- Settings change bar position, wallpaper, and which widgets are shown.
+- Settings change bar position, wallpaper, which widgets are shown, the Spotlight shortcut, and the default AI assistant.
+- The AI panel talks to Grok, Gemini, Claude, or ChatGPT with your own API key. Usage shown is counted on this PC from the provider’s reply, not from a billing account.
+- A local agent interface on `127.0.0.1` can read Taher and make the same kinds of changes while the human bar stays usable. See [AI-INTERFACE.md](AI-INTERFACE.md).
 
 ## Safety
 

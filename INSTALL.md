@@ -24,7 +24,10 @@ Do this on the laptop yourself. Nothing here installs Taher remotely.
 
 - Hover the center pill to open the day panel. Move away and it folds back.
 - Click **Start** on the bar, or press the Windows key, then type.
+- Press **Ctrl+Space**, or the search button on the bar, for Spotlight. Type to find apps, settings, and files. Use the arrow keys and Enter. Esc closes it. If Ctrl+Space is taken, set another shortcut in Settings.
 - Press **Alt+Tab** to switch windows. Type part of a name to filter.
+- Open **AI** from the bar, or choose Ask AI in Spotlight. Pick Grok, Gemini, Claude, or ChatGPT. Each one needs your own API key, saved in Settings. Without a key, the panel says so and does not call the provider.
+- A local AI agent can talk to the running app at `127.0.0.1` without taking over the bar. See `AI-INTERFACE.md`. Turn that interface off in Settings if you do not want it.
 - Click a status pill, or the sound pill, for quick controls.
 - Drag a file onto the center pill to stash it.
 - Open Settings from **•••** to move the bar, pick a wallpaper, and add or remove widgets.
@@ -48,7 +51,7 @@ Uninstalling Taher from Windows Settings also runs the restore step.
 
 ## Screenshots
 
-The comparison screenshots were taken on a Linux desktop with Starry Night as the wallpaper. They show the Taher bar, hover panel, Start search, and Alt+Tab. A Linux dock can still appear at the bottom of those shots. They are not a recording of Windows 11, and they do not prove that the Windows taskbar was hidden or restored.
+The comparison screenshots were taken on a Linux desktop with Starry Night as the wallpaper. They show the Taher bar, hover panel, Start search, Alt+Tab, and Spotlight. A Linux dock can still appear at the bottom of those shots. The faint date and time that previously showed through the bar was the Linux XFCE panel clock, not a Taher label. Alt+Tab on Linux uses sample windows with drawn thumbnails. Spotlight file search on Linux scans the preview folders. They are not a recording of Windows 11, and they do not prove that the Windows taskbar was hidden or restored.
 
 ## What this build does not do
 

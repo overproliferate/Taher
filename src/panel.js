@@ -6,6 +6,15 @@ let windows = [];
 let filter = "";
 let selected = 0;
 let query = "";
+let spotResults = [];
+let spotPreview = null;
+let spotSource = "";
+let spotSeq = 0;
+let aiInfo = null;
+let aiProvider = "grok";
+let aiDraft = "";
+let aiBusy = false;
+let aiError = "";
 
 const settingsPages = [
   { name: "Display settings", target: "ms-settings:display" },
@@ -61,6 +70,139 @@ function parseCommand(input) {
   return null;
 }
 
+function parseUnits(input) {
+  const text = input.trim().toLowerCase();
+  const m = text.match(/^(-?\d+(?:\.\d+)?)\s*([a-z°]+)\s+(?:to|in)\s+([a-z°]+)$/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  const from = m[2].replace("°", "");
+  const to = m[3].replace("°", "");
+  const length = { mm: 0.001, cm: 0.01, m: 1, km: 1000, in: 0.0254, ft: 0.3048, yd: 0.9144, mi: 1609.344 };
+  const mass = { mg: 0.001, g: 1, kg: 1000, oz: 28.3495, lb: 453.592 };
+  const round = (v) => String(Math.round(v * 1000) / 1000);
+  if (length[from] && length[to]) return `${round(n * length[from] / length[to])} ${to}`;
+  if (mass[from] && mass[to]) return `${round(n * mass[from] / mass[to])} ${to}`;
+  if (["c", "f", "k"].includes(from) && ["c", "f", "k"].includes(to)) {
+    const c = from === "c" ? n : from === "f" ? (n - 32) * 5 / 9 : n - 273.15;
+    const out = to === "c" ? c : to === "f" ? c * 9 / 5 + 32 : c + 273.15;
+    return `${round(out)} ${to}`;
+  }
+  return null;
+}
+
+function spotLocalResults() {
+  const q = query.trim().toLowerCase();
+  const out = [];
+  const math = parseMath(query);
+  if (math != null) out.push({ kind: "math", name: String(Math.round(math * 1000) / 1000), detail: "Calculator" });
+  const units = parseUnits(query);
+  if (units) out.push({ kind: "units", name: units, detail: "Conversion" });
+  const cmd = parseCommand(query);
+  if (cmd) out.push({ kind: cmd.kind, name: cmd.label, detail: "Command", ms: cmd.ms });
+  const pool = [
+    { kind: "ai", name: q ? `Ask AI: ${query.trim()}` : "Open AI", detail: "AI", prompt: query.trim() },
+    ...apps.map((a) => ({ kind: "app", name: a.name, detail: "App", target: a.target })),
+    ...settingsPages.map((s) => ({ kind: "setting", name: s.name, detail: "Setting", target: s.target })),
+    { kind: "setting", name: "Taher settings", detail: "Taher", target: "taher-settings" }
+  ];
+  for (const item of pool) {
+    if (!q || item.name.toLowerCase().includes(q)) out.push(item);
+  }
+  return out;
+}
+
+function renderSpotlight() {
+  scrim.style.placeItems = "start center";
+  const preview = spotPreview;
+  scrim.innerHTML = `
+    <div class="spot">
+      <input class="spot-field" id="spot" placeholder="Search apps, files, settings, or type a sum" value="${escapeHtml(query)}" />
+      <div class="spot-body">
+        <div class="spot-results">
+          ${spotResults.map((r, i) => `
+            <button class="result ${i === selected ? "active" : ""}" data-spot="${i}" type="button">
+              <span>${escapeHtml(r.name)}</span><small>${escapeHtml(r.detail || r.kind)}</small>
+            </button>`).join("") || `<div class="date">${query ? "No matches" : "Type to search this PC"}</div>`}
+          <div class="date spot-source">${spotSource === "index" ? "Windows search index" : spotSource === "scan" ? "Folder scan" : ""}</div>
+        </div>
+        <aside class="spot-preview">
+          ${preview ? `
+            ${preview.preview ? `<img src="${preview.preview}" alt="" />` : `<div class="spot-file">${escapeHtml((preview.kind || "File").slice(0, 1))}</div>`}
+            <b>${escapeHtml(preview.name)}</b>
+            <span>${escapeHtml(preview.kind || "")}</span>
+            <span>${escapeHtml(preview.size || "")}</span>
+            <span>${escapeHtml(preview.modified || "")}</span>
+          ` : `<div class="date">Select a file to preview its name, type, size, and date.</div>`}
+        </aside>
+      </div>
+    </div>`;
+  const input = document.getElementById("spot");
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+async function refreshSpotlight() {
+  const seq = ++spotSeq;
+  const local = spotLocalResults().slice(0, 8);
+  spotResults = local;
+  if (!query.trim()) {
+    spotSource = "";
+    spotPreview = null;
+    selected = 0;
+    renderSpotlight();
+    return;
+  }
+  renderSpotlight();
+  const found = await window.taher.searchFiles(query);
+  if (seq !== spotSeq || mode !== "spotlight") return;
+  const files = (found.files || []).map((f) => ({
+    kind: f.kind === "folder" ? "folder" : "file",
+    name: f.name,
+    detail: f.kind === "folder" ? "Folder" : "File",
+    path: f.path
+  }));
+  spotSource = found.source || "scan";
+  spotResults = [...local, ...files].slice(0, 12);
+  selected = Math.min(selected, Math.max(0, spotResults.length - 1));
+  await updateSpotPreview();
+  if (seq !== spotSeq || mode !== "spotlight") return;
+  renderSpotlight();
+}
+
+async function updateSpotPreview() {
+  const item = spotResults[selected];
+  if (!item || (item.kind !== "file" && item.kind !== "folder") || !item.path) {
+    spotPreview = null;
+    return;
+  }
+  spotPreview = await window.taher.previewFile(item.path);
+}
+
+async function runSpot(item) {
+  if (!item) return;
+  if (item.kind === "math" || item.kind === "units") {
+    try { await navigator.clipboard.writeText(item.name); } catch { /* ignore */ }
+  } else if (item.kind === "timer") {
+    await window.taher.saveState({ timerEnds: Date.now() + item.ms });
+  } else if (item.kind === "focus") {
+    await window.taher.saveState({ focusEnds: Date.now() + item.ms });
+  } else if (item.target === "taher-settings") {
+    mode = "settings";
+    renderSettings();
+    return;
+  } else if (item.kind === "ai") {
+    mode = "ai";
+    aiDraft = item.prompt || "";
+    await renderAi();
+    return;
+  } else if (item.path) {
+    await window.taher.openPath(item.path);
+  } else if (item.target) {
+    await window.taher.command("launch", { target: item.target });
+  }
+  window.taher.closePanel();
+}
+
 function startResults() {
   const q = query.trim().toLowerCase();
   const out = [];
@@ -106,19 +248,66 @@ function visibleWindows() {
   return windows.filter((w) => `${w.title} ${w.process}`.toLowerCase().includes(q));
 }
 
+function windowKind(process) {
+  const p = String(process || "").toLowerCase();
+  if (p.includes("explor")) return "files";
+  if (p.includes("edge") || p.includes("chrome") || p.includes("browser") || p.includes("firefox")) return "browser";
+  if (p.includes("power") || p.includes("cmd") || p.includes("term") || p === "wt" || p.includes("windowsterminal")) return "term";
+  if (p.includes("code") || p.includes("devenv")) return "code";
+  return "notes";
+}
+
+function appGlyph(process) {
+  const kind = windowKind(process);
+  if (kind === "files") return `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6.2h5.1l1.3 1.5H17v7.6a1.4 1.4 0 0 1-1.4 1.4H4.4A1.4 1.4 0 0 1 3 15.3V6.2z" fill="#f5c451"/></svg>`;
+  if (kind === "browser") return `<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="#3b82f6"/></svg>`;
+  if (kind === "term") return `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.4" y="3.4" width="15.2" height="13.2" rx="2.2" fill="#1f2937"/><path d="M5.4 7.4 8 10l-2.6 2.6" stroke="#86efac" stroke-width="1.4" fill="none"/></svg>`;
+  if (kind === "code") return `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.2 5.2 3.4 10l3.8 4.8M12.8 5.2 16.6 10l-3.8 4.8" stroke="#7db4ff" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>`;
+  return `<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="3" width="12" height="14" rx="2" fill="#e8eef8"/><path d="M7 7.5h6M7 10.5h6M7 13.5h4" stroke="#334155" stroke-width="1.2"/></svg>`;
+}
+
+function thumbHtml(w) {
+  if (typeof w.preview === "string" && w.preview.startsWith("data:image/")) {
+    return `<img class="thumb" src="${w.preview}" alt="" />`;
+  }
+  const kind = windowKind(w.process);
+  const title = escapeHtml(w.title || "Window");
+  if (kind === "files") {
+    return `<div class="thumb mock files"><div class="cap"><i></i><i></i><i></i>${title}</div><div class="body"><div class="folder"></div><div class="folder"></div><div class="folder"></div><div class="folder"></div></div></div>`;
+  }
+  if (kind === "browser") {
+    return `<div class="thumb mock browser"><div class="cap"><i></i><i></i><i></i>${title}</div><div class="url"></div><div class="page"></div></div>`;
+  }
+  if (kind === "term") {
+    return `<div class="thumb mock term"><div class="cap"><i></i><i></i><i></i>${title}</div><div class="body">PS C:\\Users\\Justin&gt; _<br>ready</div></div>`;
+  }
+  if (kind === "code") {
+    return `<div class="thumb mock code"><div class="cap"><i></i><i></i><i></i>${title}</div><div class="body"><div class="line"></div><div class="line"></div><div class="line short"></div><div class="line"></div></div></div>`;
+  }
+  return `<div class="thumb mock notes"><div class="cap"><i></i><i></i><i></i>${title}</div><div class="body"><div class="line"></div><div class="line"></div><div class="line short"></div></div></div>`;
+}
+
 function renderAlt() {
   const list = visibleWindows();
   if (!list.length) selected = 0;
   else selected = ((selected % list.length) + list.length) % list.length;
+  const sample = windows.some((w) => w.sample);
   scrim.style.placeItems = "center";
   scrim.innerHTML = `
-    <div>
+    <div class="switcher">
       <div class="filter-line">${filter ? `Filter: ${escapeHtml(filter)}` : "Type a letter or two of a window name"} · release Alt to switch</div>
+      ${sample ? `<div class="sample-note">Linux preview: sample windows with drawn thumbnails. Live capture was not available here.</div>` : ""}
       <div class="cards">
         ${list.map((w, i) => `
           <button class="win-card ${i === selected ? "active" : ""}" data-hwnd="${escapeHtml(w.hwnd)}" type="button">
-            <b>${escapeHtml(w.title)}</b>
-            <span>${escapeHtml(w.process || "Window")}</span>
+            ${thumbHtml(w)}
+            <div class="win-meta">
+              <span class="app-ico">${appGlyph(w.process)}</span>
+              <div>
+                <b>${escapeHtml(w.title)}</b>
+                <span>${escapeHtml(w.process || "Window")}</span>
+              </div>
+            </div>
           </button>`).join("") || `<div class="sheet">No windows match</div>`}
       </div>
     </div>`;
@@ -160,6 +349,34 @@ function renderSettings() {
           ${catalog.map((id) => `<button class="chip ${(state.widgetsRight || []).includes(id) ? "on" : ""}" data-right="${id}" type="button">${id}</button>`).join("")}
         </div>
       </div>
+      <div>
+        <div class="date">Default AI assistant</div>
+        <div class="choice" id="ai-default">
+          ${["grok", "gemini", "claude", "openai"].map((id) => {
+            const label = { grok: "Grok", gemini: "Gemini", claude: "Claude", openai: "ChatGPT" }[id];
+            return `<button class="chip ${(state.aiProvider || "grok") === id ? "on" : ""}" data-ai-default="${id}" type="button">${label}</button>`;
+          }).join("")}
+        </div>
+        <div class="date">Each assistant uses your own API key. Keys stay on this PC. A saved key is shown only as a short hint.</div>
+        ${["grok", "gemini", "claude", "openai"].map((id) => {
+          const label = { grok: "Grok (xAI)", gemini: "Gemini (Google)", claude: "Claude (Anthropic)", openai: "ChatGPT (OpenAI)" }[id];
+          const hint = state.aiHints?.[id];
+          return `<label class="date">${label}<input class="search ai-key" data-ai-key="${id}" type="password" autocomplete="off" placeholder="${hint ? `Saved ${hint}` : "Paste API key"}" /></label>
+            <button class="chip" data-ai-clear="${id}" type="button">Remove ${label} key</button>`;
+        }).join("")}
+      </div>
+      <div>
+        <div class="date">Spotlight shortcut</div>
+        <input class="search" id="spot-shortcut" value="${escapeHtml(state.spotlightShortcut || "Control+Space")}" />
+        <div class="date">Ctrl+Space opens Spotlight. If that shortcut is taken by an input-language switch, type another Electron accelerator, such as Control+Shift+Space. The Windows key still opens Start search.</div>
+      </div>
+      <div>
+        <div class="date">Spotlight folders</div>
+        <input class="search" id="spot-folders" value="${escapeHtml((state.searchFolders || []).join("; "))}" placeholder="Desktop; Documents; Downloads; Pictures" />
+        <div class="date">Folder names, or full paths, separated by semicolons.</div>
+      </div>
+      <label class="date"><input id="ai-interface" type="checkbox" ${state.aiInterface !== false ? "checked" : ""}/> Let a local AI agent talk to Taher in the background</label>
+      <div class="date">The agent interface stays on this PC at ${escapeHtml(state.agentAddress || "127.0.0.1")}. It cannot quit Taher, change the taskbar, or change API keys. The token is stored in Taher's app data.</div>
       <label class="date"><input id="hide" type="checkbox" ${state.hideTaskbar ? "checked" : ""}/> Hide the Windows taskbar while Taher runs</label>
       <button class="chip" id="show-taskbar" type="button">Show Windows taskbar</button>
       <button class="quit" id="quit" type="button">Quit Taher and restore the taskbar</button>
@@ -213,6 +430,84 @@ function toggle(list, id) {
   return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
 }
 
+function usageLine(bucket) {
+  if (!bucket) return "0 requests";
+  const input = bucket.inputUnavailable && !bucket.inputTokens
+    ? "input tokens unavailable"
+    : `${bucket.inputTokens} in${bucket.inputUnavailable ? ", some unavailable" : ""}`;
+  const output = bucket.outputUnavailable && !bucket.outputTokens
+    ? "output tokens unavailable"
+    : `${bucket.outputTokens} out${bucket.outputUnavailable ? ", some unavailable" : ""}`;
+  return `${bucket.requests} requests · ${input} · ${output}`;
+}
+
+async function renderAi() {
+  aiInfo = await window.taher.aiStatus();
+  if (!aiProvider) aiProvider = aiInfo.defaultProvider || "grok";
+  const providers = aiInfo.providers || [];
+  const current = providers.find((p) => p.id === aiProvider) || providers[0];
+  const hint = aiInfo.hints?.[aiProvider];
+  const usage = aiInfo.usage?.[aiProvider] || {};
+  const history = (aiInfo.history || []).filter((m) => m.provider === aiProvider);
+  scrim.style.placeItems = "start center";
+  scrim.innerHTML = `
+    <div class="sheet ai-panel">
+      <div class="ai-head">
+        <h2>AI</h2>
+        <div class="choice">
+          ${providers.map((p) => `<button class="chip ${p.id === aiProvider ? "on" : ""}" data-ai-pick="${p.id}" type="button">${escapeHtml(p.name)}</button>`).join("")}
+        </div>
+      </div>
+      <div class="date">${escapeHtml(current?.name || "")} · ${escapeHtml(current?.vendor || "")} · ${escapeHtml((aiInfo.models && aiInfo.models[aiProvider]) || current?.model || "")}</div>
+      <div class="ai-usage">
+        <div><b>Today</b><span>${escapeHtml(usageLine(usage.today))}</span></div>
+        <div><b>This month</b><span>${escapeHtml(usageLine(usage.month))}</span></div>
+      </div>
+      <div class="date">Counts come from this PC’s requests. They are not the provider’s billing total.</div>
+      ${hint ? "" : `<div class="ai-need">${escapeHtml(current?.name || "This assistant")} needs an API key. Add it in Settings. Taher does not use a shared key.</div>`}
+      ${aiError ? `<div class="ai-need">${escapeHtml(aiError)}</div>` : ""}
+      <div class="ai-log">
+        ${history.map((m) => `<div class="ai-msg ${m.role}"><b>${m.role === "user" ? "You" : escapeHtml(current?.name || "AI")}</b><span>${escapeHtml(m.text)}</span></div>`).join("") || `<div class="date">Ask something. Replies stay in a short local history.</div>`}
+      </div>
+      <textarea class="ai-prompt" id="ai-prompt" placeholder="Ask ${escapeHtml(current?.name || "the assistant")}">${escapeHtml(aiDraft)}</textarea>
+      <div class="choice">
+        <button class="chip on" id="ai-send" type="button">${aiBusy ? "Sending…" : "Send"}</button>
+        <button class="chip" id="ai-clear" type="button">Clear history</button>
+        <button class="chip" id="ai-settings" type="button">Settings</button>
+      </div>
+    </div>`;
+  const prompt = document.getElementById("ai-prompt");
+  if (prompt) {
+    prompt.focus();
+    prompt.setSelectionRange(prompt.value.length, prompt.value.length);
+  }
+}
+
+async function sendAi() {
+  const prompt = document.getElementById("ai-prompt");
+  const text = (prompt?.value || aiDraft || "").trim();
+  if (!text || aiBusy) return;
+  aiBusy = true;
+  aiError = "";
+  aiDraft = text;
+  await renderAi();
+  const result = await window.taher.aiChat({ provider: aiProvider, prompt: text });
+  aiBusy = false;
+  if (!result.ok) {
+    aiError = result.error || "The assistant could not answer.";
+    await renderAi();
+    return;
+  }
+  aiDraft = "";
+  await renderAi();
+}
+
+async function openSettings() {
+  const info = await window.taher.aiStatus();
+  state = { ...state, aiHints: info.hints || {}, aiProvider: info.defaultProvider || state.aiProvider };
+  renderSettings();
+}
+
 async function boot() {
   const ready = await window.taher.ready();
   state = ready.state;
@@ -225,12 +520,23 @@ async function boot() {
     query = "";
     selected = 0;
     if (mode === "start") renderStart();
+    else if (mode === "spotlight") {
+      spotResults = [];
+      spotPreview = null;
+      spotSource = "";
+      refreshSpotlight();
+    }
+    else if (mode === "ai") {
+      aiDraft = payload.extra?.prompt || "";
+      aiError = "";
+      await renderAi();
+    }
     else if (mode === "alttab") {
       const res = await window.taher.command("windows");
       windows = res.windows || [];
       selected = Math.min(1, Math.max(0, windows.length - 1));
       renderAlt();
-    } else if (mode === "settings") renderSettings();
+    } else if (mode === "settings") openSettings();
     else if (mode === "quick") renderQuick();
   });
   window.taher.on("helper-event", (msg) => {
@@ -257,6 +563,42 @@ scrim.addEventListener("click", async (e) => {
   if (e.target === scrim) window.taher.closePanel();
   const result = e.target.closest("[data-index]");
   if (result) runResult(startResults()[Number(result.dataset.index)]);
+  const spotHit = e.target.closest("[data-spot]");
+  if (spotHit) runSpot(spotResults[Number(spotHit.dataset.spot)]);
+  const aiPick = e.target.closest("[data-ai-pick]");
+  if (aiPick) {
+    aiProvider = aiPick.dataset.aiPick;
+    aiError = "";
+    await renderAi();
+    return;
+  }
+  const aiDefault = e.target.closest("[data-ai-default]");
+  if (aiDefault) {
+    state.aiProvider = aiDefault.dataset.aiDefault;
+    await window.taher.saveState({ aiProvider: state.aiProvider });
+    await openSettings();
+    return;
+  }
+  const aiClear = e.target.closest("[data-ai-clear]");
+  if (aiClear) {
+    await window.taher.aiClearKey(aiClear.dataset.aiClear);
+    await openSettings();
+    return;
+  }
+  if (e.target.id === "ai-send") {
+    await sendAi();
+    return;
+  }
+  if (e.target.id === "ai-clear") {
+    await window.taher.aiClearHistory();
+    await renderAi();
+    return;
+  }
+  if (e.target.id === "ai-settings") {
+    mode = "settings";
+    await openSettings();
+    return;
+  }
   const card = e.target.closest("[data-hwnd]");
   if (card) {
     await window.taher.command("activate", { hwnd: card.dataset.hwnd });
@@ -296,11 +638,40 @@ scrim.addEventListener("click", async (e) => {
   if (open) window.taher.command("open", { target: open.dataset.open });
 });
 
+scrim.addEventListener("change", async (e) => {
+  if (e.target.id === "spot-shortcut") {
+    const next = e.target.value.trim() || "Control+Space";
+    state = { ...state, spotlightShortcut: next };
+    await window.taher.saveState({ spotlightShortcut: next });
+  }
+  if (e.target.classList?.contains("ai-key")) {
+    const key = e.target.value.trim();
+    if (key) await window.taher.aiSaveKey(e.target.dataset.aiKey, key);
+    e.target.value = "";
+    await openSettings();
+    return;
+  }
+  if (e.target.id === "spot-folders") {
+    const folders = e.target.value.split(";").map((s) => s.trim()).filter(Boolean);
+    state = { ...state, searchFolders: folders.length ? folders : ["Desktop", "Documents", "Downloads", "Pictures"] };
+    await window.taher.saveState({ searchFolders: state.searchFolders });
+  }
+});
+
 scrim.addEventListener("input", async (e) => {
   if (e.target.id === "q") {
     query = e.target.value;
     selected = 0;
     renderStart();
+  }
+  if (e.target.id === "spot") {
+    query = e.target.value;
+    selected = 0;
+    refreshSpotlight();
+  }
+  if (e.target.id === "ai-interface") {
+    state.aiInterface = e.target.checked;
+    await window.taher.saveState({ aiInterface: state.aiInterface });
   }
   if (e.target.id === "hide") {
     state.hideTaskbar = e.target.checked;
@@ -316,6 +687,10 @@ scrim.addEventListener("input", async (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") window.taher.closePanel();
+  if (mode === "ai" && e.key === "Enter" && !e.shiftKey && e.target.id === "ai-prompt") {
+    e.preventDefault();
+    sendAi();
+  }
   if (mode === "start" && e.key === "Enter") {
     e.preventDefault();
     runResult(startResults()[selected] || startResults()[0]);
@@ -323,6 +698,21 @@ document.addEventListener("keydown", (e) => {
   if (mode === "start" && e.key === "ArrowDown") {
     selected += 1;
     renderStart();
+  }
+  if (mode === "spotlight" && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+    e.preventDefault();
+    if (!spotResults.length) return;
+    selected = (selected + (e.key === "ArrowDown" ? 1 : -1) + spotResults.length) % spotResults.length;
+    updateSpotPreview().then(() => renderSpotlight());
+  }
+  if (mode === "spotlight" && e.key === "Enter") {
+    e.preventDefault();
+    runSpot(spotResults[selected] || spotResults[0]);
+  }
+  if (mode === "alttab" && e.key === "Backspace") {
+    filter = filter.slice(0, -1);
+    selected = 0;
+    renderAlt();
   }
   if (mode === "alttab" && e.key === "Tab") {
     e.preventDefault();
