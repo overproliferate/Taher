@@ -1,8 +1,11 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, globalShortcut, shell, safeStorage } = require("electron");
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, globalShortcut, shell, safeStorage, powerSaveBlocker } = require("electron");
 const ai = require("./ai");
 const crypto = require("crypto");
 const { createAgentServer, HOST } = require("./agent");
 const { allowedDesktopUrl, desktopUrlForMode } = require("./viewer");
+const live = require("./live");
+const { WIDGETS, widgetById } = require("../src/widget-catalog");
+const startup = require("./startup");
 const { spawn, execFile, execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
@@ -21,12 +24,23 @@ let nextId = 1;
 const pending = new Map();
 let quitting = false;
 let expanded = false;
+let helperReady = false;
+let barReady = false;
+let shellTimer = null;
+let awakeId = null;
+const appStarted = Date.now();
 let state = null;
 let pendingPanel = null;
 
 const defaultState = () => ({
   bar: "top",
   hideTaskbar: true,
+  theme: "dark",
+  autoStart: true,
+  weatherCity: "",
+  stockSymbol: "",
+  watchlist: [],
+  worldZone: "UTC",
   wallpaper: "system",
   name: os.userInfo().username || "there",
   widgetsLeft: ["disk", "memory", "network", "cpu"],
@@ -77,6 +91,8 @@ function loadState() {
     state = defaultState();
   }
   if (!state.name) state.name = os.userInfo().username || "there";
+  if (state.theme !== "light" && state.theme !== "dark") state.theme = "dark";
+  if (state.autoStart !== false) state.autoStart = true;
   state.desktopUrl = allowedDesktopUrl(state.desktopUrl);
   // Older saves kept a second clock beside the weather pill. Keep one weather/clock pill.
   if (Array.isArray(state.widgetsRight) && state.widgetsRight.includes("weather") && state.widgetsRight.includes("clock")) {
@@ -123,6 +139,47 @@ function stashRestoreTool() {
   } catch {
     // The copy is a recovery spare. The installed restore tool still runs.
   }
+}
+
+function regExe(args) {
+  execFileSync("reg.exe", args, { windowsHide: true, timeout: 4000 });
+}
+
+function syncRunKey(enabled, exe) {
+  if (!isWin) return;
+  try {
+    if (enabled) {
+      regExe(["add", startup.RUN_KEY, "/v", startup.RUN_VALUE, "/t", "REG_SZ", "/d", startup.runCommand(exe), "/f"]);
+      // A previous Windows "disable" flag would otherwise block the Run entry.
+      try { regExe(["delete", startup.STARTUP_APPROVED_KEY, "/v", startup.RUN_VALUE, "/f"]); } catch { /* not disabled */ }
+    } else {
+      try { regExe(["delete", startup.RUN_KEY, "/v", startup.RUN_VALUE, "/f"]); } catch { /* already absent */ }
+      try { regExe(["delete", startup.RUN_KEY, "/v", "taher", "/f"]); } catch { /* already absent */ }
+    }
+  } catch (err) {
+    console.error("Taher startup entry failed", err.message);
+  }
+}
+
+function applyLoginItem() {
+  const enabled = startup.startupWanted(state);
+  const exe = startup.loginExecutable();
+  // Unpackaged Linux preview remembers the setting and does not register a Windows login item.
+  if (!isWin && !app.isPackaged) return { ok: true, enabled, registered: false, preview: true };
+  try {
+    app.setLoginItemSettings(startup.loginItemOptions(enabled, exe));
+  } catch (err) {
+    console.error("Taher login item failed", err.message);
+  }
+  syncRunKey(enabled, exe);
+  let registered = enabled;
+  try {
+    const item = app.getLoginItemSettings({ path: exe, args: enabled ? ["--opened-at-login"] : [] });
+    registered = !!item.openAtLogin;
+  } catch {
+    registered = enabled;
+  }
+  return { ok: true, enabled, registered, path: exe };
 }
 
 function restoreTaskbar() {
@@ -177,6 +234,11 @@ function startHelper() {
 }
 
 function onHelperMessage(msg) {
+  if (msg.type === "ready") {
+    helperReady = true;
+    requestShell();
+    return;
+  }
   if (msg.type === "reply" && pending.has(msg.id)) {
     const { resolve } = pending.get(msg.id);
     pending.delete(msg.id);
@@ -491,7 +553,7 @@ function publicState() {
 
 async function broadcastState() {
   const wall = await currentWallpaperPath();
-  const palette = wall ? paletteFromImage(wall) : null;
+  const palette = wall ? paletteFromImage(wall, state.theme) : null;
   const next = { ...state, palette, agentAddress: publicState().agentAddress };
   if (barWin && !barWin.isDestroyed()) barWin.webContents.send("state", next);
   if (panelWin && !panelWin.isDestroyed()) panelWin.webContents.send("state", next);
@@ -572,14 +634,11 @@ async function syncAgentServer() {
   fs.writeFileSync(path.join(app.getPath("userData"), "agent-endpoint.json"), JSON.stringify({ host: HOST, port }, null, 2));
 }
 
-function mockHelper(cmd) {
+async function mockHelper(cmd) {
   if (cmd === "stats") {
-    return {
-      cpu: 18, memory: 37, memoryUsedGb: 5.9, memoryTotalGb: 16,
-      battery: 61, charging: false, batterySaver: false,
-      drives: [{ name: "C:\\", freeGb: 27, totalGb: 180 }],
-      network: true, netDown: 1.2, netUp: 0.4, volume: 0.4, muted: false, brightness: 70
-    };
+    live.readStats();
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    return live.readStats();
   }
   if (cmd === "windows") {
     return {
@@ -617,6 +676,7 @@ function placeBar() {
   const b = display.bounds;
   const height = expanded ? Math.min(b.height - 8, 820) : BAR_H + 8;
   const y = state.bar === "bottom" ? b.y + b.height - height : b.y;
+  // Keep the bar inside the display so the end pills are not clipped at the screen edge.
   barWin.setBounds({ x: b.x, y, width: b.width, height });
 }
 
@@ -624,6 +684,7 @@ function createBar() {
   barWin = new BrowserWindow({
     width: 1200,
     height: BAR_H + 8,
+    icon: appIconPath(),
     frame: false,
     transparent: true,
     resizable: false,
@@ -643,6 +704,10 @@ function createBar() {
   barWin.setAlwaysOnTop(true, "screen-saver");
   barWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   barWin.loadFile(path.join(__dirname, "..", "src", "bar.html"));
+  barWin.webContents.on("did-finish-load", () => {
+    barReady = true;
+    requestShell();
+  });
   barWin.on("closed", () => { barWin = null; });
   placeBar();
   // Keep the collapsed bar clickable. Click-through is only used while the
@@ -670,6 +735,7 @@ function openPanel(name, extra) {
     y: display.y,
     width: display.width,
     height: display.height,
+    icon: appIconPath(),
     frame: false,
     transparent: true,
     resizable: false,
@@ -716,6 +782,7 @@ function openViewer() {
     minWidth: 640,
     minHeight: 420,
     title: "Jarvis desktop",
+    icon: appIconPath(),
     autoHideMenuBar: true,
     backgroundColor: "#0b1018",
     webPreferences: {
@@ -740,8 +807,33 @@ async function applyShell() {
   if (barWin) barWin.webContents.send("state", state);
 }
 
+function requestShell() {
+  if (!barReady) return;
+  // Hide the taskbar as soon as the bar and the helper are ready.
+  // A short fallback still hides it if the helper never reports ready.
+  if (isWin && !helperReady) {
+    if (!shellTimer) {
+      shellTimer = setTimeout(() => {
+        shellTimer = null;
+        helperReady = true;
+        applyShell();
+      }, 1200);
+    }
+    return;
+  }
+  if (shellTimer) {
+    clearTimeout(shellTimer);
+    shellTimer = null;
+  }
+  applyShell();
+}
+
+function appIconPath() {
+  return path.join(__dirname, "..", "assets", "icon.png");
+}
+
 function createTray() {
-  const iconPath = path.join(__dirname, "..", "assets", "icon.png");
+  const iconPath = appIconPath();
   let image = nativeImage.createFromPath(iconPath);
   if (image.isEmpty()) image = nativeImage.createEmpty();
   tray = new Tray(image.resize({ width: 16, height: 16 }));
@@ -774,7 +866,82 @@ async function quitApp() {
   app.quit();
 }
 
-function paletteFromImage(filePath) {
+function widgetKeyPath() { return path.join(aiDir(), "widget-keys.json"); }
+
+function loadWidgetKeys() {
+  return readJson(widgetKeyPath(), { encrypted: false, keys: {}, hints: {} });
+}
+
+function saveWidgetKey(id, key) {
+  const widget = widgetById(id);
+  if (!widget || widget.source !== "account") return { ok: false };
+  const trimmed = String(key || "").trim();
+  if (!trimmed) return { ok: false };
+  const record = loadWidgetKeys();
+  if (safeStorage.isEncryptionAvailable()) {
+    record.encrypted = true;
+    record.keys[id] = safeStorage.encryptString(trimmed).toString("base64");
+  } else {
+    record.encrypted = false;
+    record.keys[id] = Buffer.from(trimmed, "utf8").toString("base64");
+  }
+  record.hints[id] = trimmed.length <= 4 ? "••••" : `••••${trimmed.slice(-4)}`;
+  writeJson(widgetKeyPath(), record);
+  return { ok: true, hint: record.hints[id] };
+}
+
+function clearWidgetKey(id) {
+  const record = loadWidgetKeys();
+  delete record.keys[id];
+  delete record.hints[id];
+  writeJson(widgetKeyPath(), record);
+  return { ok: true };
+}
+
+function widgetHints() {
+  return loadWidgetKeys().hints || {};
+}
+
+async function widgetLocal() {
+  const stats = isWin ? await helperCommand("stats") : live.readStats();
+  if (!isWin && stats.cpu == null) {
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    Object.assign(stats, live.readStats());
+  }
+  const [cpuTop, ramTop, ping, keyboard, gpu] = await Promise.all([
+    isWin ? Promise.resolve([]) : live.topProcesses("cpu"),
+    isWin ? Promise.resolve([]) : live.topProcesses("mem"),
+    isWin ? Promise.resolve({ ok: false, ms: null }) : live.pingHost(),
+    isWin ? Promise.resolve("") : live.keyboardLayout(),
+    isWin ? Promise.resolve(null) : live.gpuInfo()
+  ]);
+  return {
+    stats,
+    cpuTop,
+    ramTop,
+    ping,
+    keyboard,
+    gpu,
+    awake: awakeId != null && powerSaveBlocker.isStarted(awakeId),
+    openMs: Date.now() - appStarted,
+    moon: live.moonPhase()
+  };
+}
+
+async function widgetPublic(kind, payload) {
+  try {
+    if (kind === "weather") return await live.weatherFor(payload?.city || state.weatherCity);
+    if (kind === "currency") return await live.currencyRates();
+    if (kind === "coins") return await live.coinPrices();
+    if (kind === "stock") return await live.stockQuote(payload?.symbol || state.stockSymbol);
+    if (kind === "headlines") return await live.headlines();
+    return { ok: false, error: "Unknown request" };
+  } catch {
+    return { ok: false, error: "Could not load public data" };
+  }
+}
+
+function paletteFromImage(filePath, theme = "dark") {
   try {
     const img = nativeImage.createFromPath(filePath);
     if (img.isEmpty()) return null;
@@ -795,6 +962,22 @@ function paletteFromImage(filePath) {
       }
     }
     r = Math.round(r / n); g = Math.round(g / n); b = Math.round(b / n);
+    // Default capsules stay dark. Light mode uses a pale pill and keeps the wallpaper accent.
+    if (theme === "light") {
+      const accentMaxLight = Math.max(ar, ag, ab);
+      if (accentMaxLight < 90) {
+        const lift = 90 / Math.max(1, accentMaxLight);
+        ar = Math.min(180, Math.round(ar * lift));
+        ag = Math.min(180, Math.round(ag * lift));
+        ab = Math.min(180, Math.round(ab * lift));
+      }
+      return {
+        panel: "rgba(244, 247, 252, 0.86)",
+        pill: "rgba(248, 250, 253, 0.90)",
+        accent: `rgb(${ar}, ${ag}, ${ab})`,
+        text: "#142033"
+      };
+    }
     // Keep capsules dark and opaque. A light wallpaper tint made the old pills muddy.
     const pillR = Math.min(16, Math.round(r * 0.10));
     const pillG = Math.min(20, Math.round(g * 0.10));
@@ -843,13 +1026,13 @@ if (!gotLock) {
 
 app.whenReady().then(async () => {
   loadState();
+  applyLoginItem();
   startHelper();
   stashRestoreTool();
   restoreTaskbar();
   createBar();
   createTray();
-  // Give the helper a moment to become ready, then hide the taskbar.
-  setTimeout(() => { applyShell(); }, 600);
+  requestShell();
   syncAgentServer().catch((err) => console.error("Taher AI interface failed to start", err.message));
 
   ipcMain.handle("ready", async () => {
@@ -857,9 +1040,15 @@ app.whenReady().then(async () => {
     return {
       state,
       platform: process.platform,
-      palette: wall ? paletteFromImage(wall) : null,
+      palette: wall ? paletteFromImage(wall, state.theme) : null,
       wallpapers: ["starry-night.jpg", "great-wave.jpg", "water-lilies.jpg", "irises.jpg"],
-      spotlightRegistered
+      widgetHints: widgetHints(),
+      spotlightRegistered,
+      startup: {
+        enabled: startup.startupWanted(state),
+        perUser: true,
+        openedAtLogin: startup.openedAtLogin()
+      }
     };
   });
   ipcMain.handle("get-state", () => state);
@@ -873,7 +1062,16 @@ app.whenReady().then(async () => {
       state.desktopUrl = allowedDesktopUrl(patch.desktopUrl);
       saveState();
     }
-    if (patch.bar || patch.hideTaskbar !== undefined || patch.wallpaper) {
+    if (patch.theme !== undefined) {
+      state.theme = patch.theme === "light" ? "light" : "dark";
+      saveState();
+    }
+    if (patch.autoStart !== undefined) {
+      state.autoStart = patch.autoStart !== false;
+      saveState();
+      applyLoginItem();
+    }
+    if (patch.bar || patch.hideTaskbar !== undefined || patch.wallpaper || patch.theme) {
       if (patch.wallpaper && patch.wallpaper !== "system") {
         const file = await currentWallpaperPath();
         if (file && isWin) await helperCommand("set-wallpaper", { path: file });
@@ -881,12 +1079,27 @@ app.whenReady().then(async () => {
       await applyShell();
     }
     const wall = await currentWallpaperPath();
-    const palette = wall ? paletteFromImage(wall) : null;
+    const palette = wall ? paletteFromImage(wall, state.theme) : null;
     if (barWin) barWin.webContents.send("state", { ...state, palette });
+    if (panelWin && !panelWin.isDestroyed()) panelWin.webContents.send("state", { ...state, palette });
     if (viewerWin && !viewerWin.isDestroyed()) viewerWin.webContents.send("state", { ...state, palette });
     return state;
   });
   ipcMain.handle("helper", async (_e, cmd, payload) => helperCommand(cmd, payload));
+  ipcMain.handle("widget-hints", () => widgetHints());
+  ipcMain.handle("widget-save-key", (_e, payload) => saveWidgetKey(payload?.id, payload?.key));
+  ipcMain.handle("widget-clear-key", (_e, id) => clearWidgetKey(id));
+  ipcMain.handle("widget-local", () => widgetLocal());
+  ipcMain.handle("widget-public", (_e, payload) => widgetPublic(payload?.kind, payload || {}));
+  ipcMain.handle("widget-awake", (_e, on) => {
+    if (on && (awakeId == null || !powerSaveBlocker.isStarted(awakeId))) {
+      awakeId = powerSaveBlocker.start("prevent-display-sleep");
+    } else if (!on && awakeId != null && powerSaveBlocker.isStarted(awakeId)) {
+      powerSaveBlocker.stop(awakeId);
+      awakeId = null;
+    }
+    return { ok: true, awake: awakeId != null && powerSaveBlocker.isStarted(awakeId) };
+  });
   ipcMain.handle("search-files", async (_e, query) => searchFiles(query));
   ipcMain.handle("file-preview", (_e, filePath) => filePreview(filePath));
   ipcMain.handle("ai-status", () => aiStatus());

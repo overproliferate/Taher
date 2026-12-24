@@ -11,16 +11,8 @@ let pillMode = "time";
 let login = null;
 let message = null;
 
-const widgetCatalog = {
-  disk: "Disk",
-  memory: "Memory",
-  network: "Network",
-  cpu: "CPU",
-  weather: "Weather",
-  battery: "Battery",
-  volume: "Sound",
-  clock: "Clock"
-};
+let widgetOpen = "";
+let widgetHoverTimer = null;
 
 function applyPalette(palette) {
   if (!palette) return;
@@ -133,28 +125,39 @@ function meter(value) {
 }
 
 function widgetLabel(id) {
-  const icon = icons[id] || "";
-  if (id === "disk") {
-    const d = stats?.drives?.[0];
-    const used = d && d.totalGb ? Math.round((1 - d.freeGb / d.totalGb) * 100) : 0;
-    return `${icon}<b>${d ? used + "%" : "–"}</b><span class="muted wide">${d ? d.freeGb.toFixed(1) + " GB" : ""}</span>${meter(used)}`;
-  }
-  if (id === "memory") return `${icon}<b>${stats?.memory ?? "–"}%</b>${meter(stats?.memory)}`;
-  if (id === "cpu") return `${icon}<b>${stats?.cpu ?? "–"}%</b>${meter(stats?.cpu)}`;
-  if (id === "network") {
-    if (!stats?.network) return `${icon}<b>Off</b>`;
-    const down = stats.netDown ?? 1.2;
-    const up = stats.netUp ?? 0.4;
-    return `${icon}<span class="down">↓ ${down}</span><span class="up">↑ ${up}</span>`;
-  }
-  if (id === "battery") {
-    const b = stats?.battery;
-    return `${icon}<b>${b == null ? "AC" : b + "%"}</b>${b == null ? "" : meter(b)}`;
-  }
-  if (id === "volume") return `${icon}<b>${Math.round((stats?.volume ?? 0) * 100)}</b>`;
-  if (id === "weather") return `${icon}<b>72°</b><span class="muted wide">${fmtTime()}</span>`;
-  if (id === "clock") return `${icon}<b>${fmtTime()}</b>`;
-  return `${icon}<span>${widgetCatalog[id] || id}</span>`;
+  const icon = icons[id] || icons[id === "network" ? "network" : ""] || "";
+  const label = window.TaherWidgetView ? window.TaherWidgetView.pillLabel(id, state || {}) : id;
+  return `${icon}${label}`;
+}
+
+function applyTheme() {
+  const light = state?.theme === "light";
+  document.body.classList.toggle("theme-light", light);
+  document.body.classList.toggle("theme-dark", !light);
+}
+
+async function openWidget(id) {
+  if (!id) return;
+  widgetOpen = id;
+  setOpen(false);
+  $("widget-panel").classList.add("open");
+  document.body.classList.add("widget-open");
+  window.taher.setExpanded(true);
+  // Keep the expanded window interactive so moving off the panel can close it.
+  // Click-through would otherwise swallow the leave gesture.
+  window.taher.setIgnore(false);
+  $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(id, state);
+  await window.TaherWidgetView.refreshLocal();
+  await window.TaherWidgetView.ensurePublic(id, state);
+  if (widgetOpen === id) $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(id, state);
+}
+
+function closeWidget() {
+  clearTimeout(widgetCloseTimer);
+  widgetOpen = "";
+  $("widget-panel").classList.remove("open");
+  document.body.classList.remove("widget-open");
+  if (!panelOpen) window.taher.setExpanded(false);
 }
 
 const appIcons = {
@@ -190,6 +193,7 @@ function renderWidgets() {
   paint($("left"), state.widgetsLeft || []);
   const rightIds = (state.widgetsRight || []).filter((id) => !(id === "clock" && (state.widgetsRight || []).includes("weather")));
   paint($("right"), rightIds);
+  if (widgetOpen) $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(widgetOpen, state);
   $("right").appendChild(appRow());
   const start = document.createElement("button");
   start.className = "pill hit icon-only";
@@ -226,6 +230,28 @@ function renderWidgets() {
   gear.title = "Settings";
   gear.innerHTML = icons.more;
   $("right").appendChild(gear);
+  fitBar();
+}
+
+function clusterOverflow(el) {
+  const box = el.getBoundingClientRect();
+  const kids = [...el.children];
+  if (!kids.length) return false;
+  const first = kids[0].getBoundingClientRect();
+  const last = kids[kids.length - 1].getBoundingClientRect();
+  // flex-end can spill past the start edge without changing scrollWidth.
+  return first.left < box.left - 1 || last.right > box.right + 1;
+}
+
+function fitBar() {
+  const left = $("left");
+  const right = $("right");
+  if (!left || !right) return;
+  document.body.classList.remove("bar-compact");
+  if (clusterOverflow(left) || clusterOverflow(right)) document.body.classList.add("bar-compact");
+  // If a side is still wider than its space, keep the outer edge visible and let the rest scroll.
+  if (clusterOverflow(left)) left.scrollLeft = 0;
+  if (clusterOverflow(right)) right.scrollLeft = right.scrollWidth;
 }
 
 function renderPanel() {
@@ -319,11 +345,13 @@ function escapeHtml(value) {
 }
 
 function setOpen(on) {
+  if (on) closeWidget();
   panelOpen = on;
   $("panel").classList.toggle("open", on);
   document.body.classList.toggle("panel-open", on);
   $("hint").classList.remove("show");
-  window.taher.setExpanded(on);
+  // A widget panel uses the same tall window. Do not collapse it while that panel is open.
+  if (on || !widgetOpen) window.taher.setExpanded(on);
   if (on) renderPanel();
 }
 
@@ -352,6 +380,7 @@ function previewMedia(next) {
 
 async function refreshLive() {
   stats = await window.taher.command("stats");
+  if (window.TaherWidgetView) await window.TaherWidgetView.refreshLocal();
   media = previewMedia(await window.taher.command("media"));
   renderWidgets();
   renderPill();
@@ -363,11 +392,15 @@ async function boot() {
   state = ready.state;
   preview = ready.platform !== "win32";
   applyPalette(ready.palette);
+  applyTheme();
   document.body.classList.toggle("bar-bottom", state.bar === "bottom");
   renderWidgets();
   renderPill();
-  $("hint").classList.add("show");
-  setTimeout(() => $("hint").classList.remove("show"), 6000);
+  // After sign-in the bar should be what he sees. Skip the quit hint on that launch.
+  if (!ready.startup?.openedAtLogin) {
+    $("hint").classList.add("show");
+    setTimeout(() => $("hint").classList.remove("show"), 6000);
+  }
 
   window.taher.on("pill-message", (msg) => {
     message = {
@@ -381,11 +414,14 @@ async function boot() {
   window.taher.on("state", (next) => {
     state = { ...state, ...next };
     applyPalette(next.palette);
+    applyTheme();
     document.body.classList.toggle("bar-bottom", state.bar === "bottom");
     renderWidgets();
     renderPill();
     if (panelOpen) renderPanel();
   });
+
+  window.addEventListener("resize", fitBar);
 
   setInterval(() => {
     renderPill();
@@ -398,18 +434,46 @@ async function boot() {
   refreshLive();
 }
 
+let widgetCloseTimer = null;
+function scheduleWidgetClose() {
+  clearTimeout(widgetCloseTimer);
+  widgetCloseTimer = setTimeout(() => closeWidget(), 280);
+}
+
 document.addEventListener("mousemove", (e) => {
-  if (!panelOpen) return;
   const hit = e.target.closest(".hit");
+  if (widgetOpen) {
+    window.taher.setIgnore(false);
+    if (hit) clearTimeout(widgetCloseTimer);
+    else scheduleWidgetClose();
+    return;
+  }
+  if (!panelOpen) return;
   window.taher.setIgnore(!hit);
+  // The expanded window can miss mouseleave while clicks pass through empty space.
+  // Close the day panel once the pointer is no longer over the bar or the panel.
+  if (hit) clearTimeout(closeTimer);
+  else scheduleClose();
 });
 document.addEventListener("mouseleave", () => {
   if (panelOpen) window.taher.setIgnore(true);
 });
 
+document.body.addEventListener("mouseover", (e) => {
+  const widget = e.target.closest("[data-widget]");
+  if (!widget) return;
+  clearTimeout(widgetHoverTimer);
+  widgetHoverTimer = setTimeout(() => openWidget(widget.dataset.widget), 220);
+});
+document.body.addEventListener("mouseout", (e) => {
+  if (e.target.closest("[data-widget]")) clearTimeout(widgetHoverTimer);
+});
+
 $("pill").addEventListener("mouseenter", scheduleOpen);
 $("panel").addEventListener("mouseenter", () => { clearTimeout(closeTimer); });
-$("shell").addEventListener("mouseleave", scheduleClose);
+$("shell").addEventListener("mouseleave", () => {
+  if (!widgetOpen) scheduleClose();
+});
 $("pill").addEventListener("click", () => {
   if (pillMode === "code" || pillMode === "media") return;
   setOpen(!panelOpen);
@@ -448,19 +512,10 @@ $("pill").addEventListener("drop", async (e) => {
 document.body.addEventListener("click", async (e) => {
   const widget = e.target.closest("[data-widget]");
   if (widget) {
-    const id = widget.dataset.widget;
-    if (id === "volume" || id === "battery" || id === "network") {
-      window.taher.openPanel("quick");
-      return;
-    }
-    const pop = $("pop");
-    const rect = widget.getBoundingClientRect();
-    pop.style.left = `${Math.min(rect.left, window.innerWidth - 200)}px`;
-    pop.innerHTML = `<b>${widgetCatalog[id] || id}</b><div class="date">${widget.textContent}</div>`;
-    pop.classList.add("open");
+    openWidget(widget.dataset.widget);
     return;
   }
-  if (!e.target.closest("#pop")) $("pop").classList.remove("open");
+  if (!e.target.closest("#widget-panel") && widgetOpen) closeWidget();
 
   const launch = e.target.closest("[data-launch]");
   if (launch) {
@@ -468,6 +523,38 @@ document.body.addEventListener("click", async (e) => {
     return;
   }
 
+  const themeBtn = e.target.closest("[data-theme]");
+  if (themeBtn) {
+    state.theme = themeBtn.dataset.theme === "light" ? "light" : "dark";
+    applyTheme();
+    await window.taher.saveState({ theme: state.theme });
+    if (widgetOpen) $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(widgetOpen, state);
+    return;
+  }
+  const stopwatchBtn = e.target.closest("[data-stopwatch]");
+  if (stopwatchBtn) {
+    window.TaherWidgetView.stopwatchAction(stopwatchBtn.dataset.stopwatch);
+    if (widgetOpen) $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(widgetOpen, state);
+    return;
+  }
+  const awakeBtn = e.target.closest("[data-awake]");
+  if (awakeBtn) {
+    await window.taher.widgetAwake(awakeBtn.dataset.awake === "1");
+    await window.TaherWidgetView.refreshLocal();
+    if (widgetOpen) $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(widgetOpen, state);
+    return;
+  }
+  if (e.target.id === "save-notes") {
+    const notes = $("widget-notes")?.value || "";
+    state.notes = notes;
+    await window.taher.saveState({ notes });
+    return;
+  }
+  const openPanelBtn = e.target.closest("[data-open-panel]");
+  if (openPanelBtn) {
+    window.taher.openPanel(openPanelBtn.dataset.openPanel);
+    return;
+  }
   const action = e.target.closest("[data-action]");
   if (action?.dataset.action === "start") window.taher.openPanel("start");
   if (action?.dataset.action === "spotlight") window.taher.openPanel("spotlight");

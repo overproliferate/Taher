@@ -11,9 +11,10 @@ Do this on the laptop yourself. Nothing here installs Taher remotely.
 ## Installer
 
 1. Run `Taher-Setup-1.0.0.exe`.
-2. Choose an install folder if you want, then finish setup.
-3. Open **Taher** from the Start menu or the desktop shortcut.
-4. Taher hides the normal taskbar and draws its own bar. A tray icon stays in the notification area. If the tray is hidden with the taskbar, use the **•••** button on the Taher bar, or **Ctrl+Alt+Shift+Q**.
+2. Setup installs Taher for the signed-in user only, under that user's profile. It does not install for every user on the PC, and it does not ask to replace Windows. Taher is an add-on that runs alongside Windows.
+3. Choose an install folder if you want, then finish setup.
+4. Open **Taher** from the Start menu or the desktop shortcut.
+5. Setup writes the normal per-user startup entry, so Taher starts with that user's later sign-ins unless the startup setting is turned off. After sign-in, the Taher bar is what you see. It hides the normal taskbar and draws its own bar beside Windows. A tray icon stays in the notification area. If the tray is hidden with the taskbar, use the **•••** button on the Taher bar, or **Ctrl+Alt+Shift+Q**.
 
 ## Portable
 
@@ -31,7 +32,10 @@ Do this on the laptop yourself. Nothing here installs Taher remotely.
 - Click the monitor button on the bar, or **Open Jarvis desktop** in Settings, to watch the remote desktop. It opens view only. Use **Take control** only when a task should be handed over. Set the noVNC or remote desktop URL in Settings first.
 - Click a status pill, or the sound pill, for quick controls.
 - Drag a file onto the center pill to stash it.
-- Open Settings from **•••** to move the bar, pick a wallpaper, and add or remove widgets.
+- Taher starts in dark mode. Settings has a Light or dark control, and the choice is remembered.
+- Open Settings from **•••** to move the bar, pick a wallpaper, and add or remove any of the 115 widgets. A widget that needs an account says it is not connected until its key is saved.
+- **Start Taher when you sign in to Windows** is on by default. It uses the normal per-user startup entry, so Taher comes back for that user after sign-in and runs alongside Windows as an add-on. Turn it off in Settings if you do not want that. Taher does not replace the Windows shell, change Winlogon, or modify Windows system files.
+- Click or hover a widget pill to open that widget's panel.
 
 ## Quit and get the taskbar back
 
@@ -48,7 +52,7 @@ If the taskbar is still missing:
 3. Run `TaherRestore.exe` from the install folder, usually `resources\helper\TaherRestore.exe`.
 4. If needed, restart Windows Explorer from Task Manager.
 
-Uninstalling Taher from Windows Settings also runs the restore step.
+Uninstalling Taher from Windows Settings restores the taskbar and removes the per-user startup entry.
 
 ## Screenshots
 
@@ -56,8 +60,8 @@ The comparison screenshots were taken on a Linux desktop with Starry Night as th
 
 ## What this build does not do
 
-- It does not replace Windows itself. It hides the taskbar and draws Taher on top of the real desktop.
+- It does not replace Windows itself, change Winlogon, or modify Windows system files. It is a per-user add-on that starts at that user's sign-in, hides the taskbar while it runs, and draws Taher on top of the real desktop. Setup is not a machine-wide install.
 - Now playing uses whatever Windows already knows is playing. If nothing is reporting playback, the pill stays on the clock.
 - Login codes and messages use sample alerts in this build unless a later version is granted notification access.
-- Weather uses a fixed sample reading.
+- Weather stays blank until a city is set in Settings. It then uses Open-Meteo and does not invent a temperature.
 - The app is not code-signed.

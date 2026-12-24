@@ -1,6 +1,6 @@
 # Taher
 
-Taher means "to be clean" in Hebrew. It is a Windows 11 desktop app: a bar of glassy pills over the real desktop, a Start search, and an Alt+Tab switcher. Colors follow the wallpaper.
+Taher means "to be clean" in Hebrew. It is a Windows 11 desktop app: a bar of glassy pills over the real desktop, a Start search, and an Alt+Tab switcher. Colors follow the wallpaper. The Taher mark is a sleek solid water-drop head with two plain oval eyes and no pupils. It is not Oriel's mark.
 
 This is an independent recreation. It is not affiliated with Oriel.
 
@@ -18,6 +18,9 @@ This is an independent recreation. It is not affiliated with Oriel.
 - The AI panel talks to Grok, Gemini, Claude, or ChatGPT with your own API key. Usage shown is counted on this PC from the provider’s reply, not from a billing account.
 - A local agent interface on `127.0.0.1` can read Taher and make the same kinds of changes while the human bar stays usable. See [AI-INTERFACE.md](AI-INTERFACE.md).
 - The Jarvis desktop button opens a separate window for a remote desktop URL set in Settings. It starts in view only. Take control hands the mouse and keyboard to that desktop, and Return to view only switches back.
+- Taher starts in dark mode. Light or dark can be switched in Settings or from the Light or dark widget, and the choice is remembered.
+- Settings lists 115 widgets. Each one can be added to the left or right of the bar and opens its own panel. Account widgets stay not connected until a key is saved.
+- Taher is a per-user add-on, like a puzzle piece that sits alongside Windows. It starts when that Windows user signs in and runs beside the desktop. The setting is on by default, uses the normal per-user startup entry, and can be turned off in Settings. Setup installs for the current user only. Taher does not replace the Windows shell, change Winlogon, or modify Windows system files.
 
 ## Safety
 
@@ -25,6 +28,7 @@ Taher is built so a missing taskbar cannot stick.
 
 - Quit from the tray icon, from Settings, or with **Ctrl+Alt+Shift+Q**.
 - Quitting, crashing, or uninstalling restores the Windows taskbar.
+- Uninstalling also removes the per-user startup entry.
 - `TaherRestore.exe` puts the taskbar back even if Taher is not running.
 
 ## Install

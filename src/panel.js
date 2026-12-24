@@ -37,6 +37,13 @@ function applyPalette(palette) {
   if (palette.panel) root.style.setProperty("--panel", palette.panel);
   if (palette.pill) root.style.setProperty("--pill", palette.pill);
   if (palette.accent) root.style.setProperty("--accent", palette.accent);
+  if (palette.text) root.style.setProperty("--text", palette.text);
+}
+
+function applyTheme() {
+  const light = state?.theme === "light";
+  document.body.classList.toggle("theme-light", light);
+  document.body.classList.toggle("theme-dark", !light);
 }
 
 function parseMath(input) {
@@ -316,11 +323,27 @@ function renderAlt() {
 function renderSettings() {
   scrim.style.placeItems = "start center";
   const walls = ["system", "starry-night.jpg", "great-wave.jpg", "water-lilies.jpg", "irises.jpg"];
-  const catalog = ["disk", "memory", "network", "cpu", "weather", "battery", "volume", "clock"];
+  const catalog = window.TaherWidgets.WIDGETS;
+  const onBar = new Set([...(state.widgetsLeft || []), ...(state.widgetsRight || [])]);
+  const groups = [...new Set(catalog.map((item) => item.group))];
   scrim.innerHTML = `
     <div class="sheet settings-grid">
-      <h2>Taher</h2>
-      <div class="date">Clean bar for this PC. Quitting always restores the Windows taskbar.</div>
+      <div class="brand">
+        <img class="taher-mark mark-on-dark" src="../assets/mark-on-dark.svg" alt="" />
+        <img class="taher-mark mark-on-light" src="../assets/mark.svg" alt="" />
+        <h2>Taher</h2>
+      </div>
+      <div class="date">A per-user add-on that runs alongside Windows. Quitting always restores the Windows taskbar.</div>
+      <div>
+        <div class="date">Appearance</div>
+        <div class="choice">
+          <button class="chip ${state.theme !== "light" ? "on" : ""}" data-theme="dark" type="button">Dark</button>
+          <button class="chip ${state.theme === "light" ? "on" : ""}" data-theme="light" type="button">Light</button>
+        </div>
+        <div class="date">Taher starts in dark mode. The choice is remembered.</div>
+      </div>
+      <label class="date"><input id="auto-start" type="checkbox" ${state.autoStart !== false ? "checked" : ""}/> Start Taher when you sign in to Windows</label>
+      <div class="date">On by default. Taher starts for this Windows user and runs alongside Windows as an add-on. It does not replace the shell, change Winlogon, or install for every user. Turn this off to stop starting at sign-in. Quitting, crashing, or uninstalling restores the taskbar.</div>
       <div>
         <div class="date">Bar position</div>
         <div class="choice">
@@ -338,16 +361,40 @@ function renderSettings() {
         </div>
       </div>
       <div>
-        <div class="date">Left widgets</div>
-        <div class="widget-edit">
-          ${catalog.map((id) => `<button class="chip ${(state.widgetsLeft || []).includes(id) ? "on" : ""}" data-left="${id}" type="button">${id}</button>`).join("")}
+        <div class="date">Widgets · ${catalog.length} available · ${onBar.size} on the bar</div>
+        <input class="search" id="widget-filter" placeholder="Filter widgets" />
+        <div class="widget-catalog" id="widget-catalog">
+          ${groups.map((group) => {
+            const items = catalog.filter((item) => item.group === group);
+            return `<div class="widget-group" data-group="${group}">
+              <div class="date">${group} · ${items.length}</div>
+              ${items.map((item) => `
+                <div class="widget-row" data-widget-name="${escapeHtml((item.name + " " + item.id).toLowerCase())}">
+                  <span>${escapeHtml(item.name)}</span>
+                  <button class="chip ${(state.widgetsLeft || []).includes(item.id) ? "on" : ""}" data-left="${item.id}" type="button">Left</button>
+                  <button class="chip ${(state.widgetsRight || []).includes(item.id) ? "on" : ""}" data-right="${item.id}" type="button">Right</button>
+                </div>`).join("")}
+            </div>`;
+          }).join("")}
         </div>
       </div>
       <div>
-        <div class="date">Right widgets</div>
-        <div class="widget-edit">
-          ${catalog.map((id) => `<button class="chip ${(state.widgetsRight || []).includes(id) ? "on" : ""}" data-right="${id}" type="button">${id}</button>`).join("")}
-        </div>
+        <div class="date">Weather city</div>
+        <input class="search" id="weather-city" value="${escapeHtml(state.weatherCity || "")}" placeholder="City name" />
+        <div class="date">Weather uses Open-Meteo. Leave the city empty until you want a forecast. No temperature is invented.</div>
+      </div>
+      <div>
+        <div class="date">Stock symbol</div>
+        <input class="search" id="stock-symbol" value="${escapeHtml(state.stockSymbol || "")}" placeholder="Optional symbol" />
+      </div>
+      <div>
+        <div class="date">Account widget keys</div>
+        <div class="date">Only widgets that need an account are listed. A saved key is shown as a short hint. Without a key, the widget says it is not connected.</div>
+        ${catalog.filter((item) => item.source === "account").map((item) => {
+          const hint = state.widgetHints?.[item.id];
+          return `<label class="date">${escapeHtml(item.name)}<input class="search widget-key" data-widget-key="${item.id}" type="password" autocomplete="off" placeholder="${hint ? `Saved ${hint}` : "Paste key or token"}" /></label>
+            <button class="chip" data-widget-clear="${item.id}" type="button">Remove ${escapeHtml(item.name)} key</button>`;
+        }).join("")}
       </div>
       <div>
         <div class="date">Default AI assistant</div>
@@ -510,7 +557,9 @@ async function sendAi() {
 
 async function openSettings() {
   const info = await window.taher.aiStatus();
-  state = { ...state, aiHints: info.hints || {}, aiProvider: info.defaultProvider || state.aiProvider };
+  const widgetHints = await window.taher.widgetHints();
+  state = { ...state, aiHints: info.hints || {}, aiProvider: info.defaultProvider || state.aiProvider, widgetHints };
+  applyTheme();
   renderSettings();
 }
 
@@ -518,6 +567,12 @@ async function boot() {
   const ready = await window.taher.ready();
   state = ready.state;
   applyPalette(ready.palette);
+  applyTheme();
+  window.taher.on("state", (next) => {
+    state = { ...state, ...next };
+    applyPalette(next.palette);
+    applyTheme();
+  });
   const appRes = await window.taher.command("apps");
   apps = appRes.apps || [];
   window.taher.on("panel", async (payload) => {
@@ -614,6 +669,20 @@ scrim.addEventListener("click", async (e) => {
     await window.taher.command("activate", { hwnd: card.dataset.hwnd });
     window.taher.closePanel();
   }
+  const theme = e.target.closest("[data-theme]");
+  if (theme) {
+    state = { ...state, theme: theme.dataset.theme === "light" ? "light" : "dark" };
+    applyTheme();
+    await window.taher.saveState({ theme: state.theme });
+    renderSettings();
+    return;
+  }
+  const widgetClear = e.target.closest("[data-widget-clear]");
+  if (widgetClear) {
+    await window.taher.widgetClearKey(widgetClear.dataset.widgetClear);
+    await openSettings();
+    return;
+  }
   const bar = e.target.closest("[data-bar]");
   if (bar) {
     state = { ...state, bar: bar.dataset.bar };
@@ -661,6 +730,23 @@ scrim.addEventListener("change", async (e) => {
     await openSettings();
     return;
   }
+  if (e.target.classList?.contains("widget-key")) {
+    const key = e.target.value.trim();
+    if (key) await window.taher.widgetSaveKey(e.target.dataset.widgetKey, key);
+    e.target.value = "";
+    await openSettings();
+    return;
+  }
+  if (e.target.id === "weather-city") {
+    state.weatherCity = e.target.value.trim();
+    await window.taher.saveState({ weatherCity: state.weatherCity });
+    return;
+  }
+  if (e.target.id === "stock-symbol") {
+    state.stockSymbol = e.target.value.trim().toUpperCase();
+    await window.taher.saveState({ stockSymbol: state.stockSymbol });
+    return;
+  }
   if (e.target.id === "desktop-url") {
     state.desktopUrl = e.target.value.trim();
     await window.taher.saveState({ desktopUrl: state.desktopUrl });
@@ -674,6 +760,13 @@ scrim.addEventListener("change", async (e) => {
 });
 
 scrim.addEventListener("input", async (e) => {
+  if (e.target.id === "widget-filter") {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll(".widget-row").forEach((row) => {
+      row.hidden = q && !row.dataset.widgetName.includes(q);
+    });
+    return;
+  }
   if (e.target.id === "q") {
     query = e.target.value;
     selected = 0;
@@ -691,6 +784,10 @@ scrim.addEventListener("input", async (e) => {
   if (e.target.id === "hide") {
     state.hideTaskbar = e.target.checked;
     await window.taher.saveState({ hideTaskbar: state.hideTaskbar });
+  }
+  if (e.target.id === "auto-start") {
+    state.autoStart = e.target.checked;
+    await window.taher.saveState({ autoStart: state.autoStart });
   }
   if (e.target.id === "volume") {
     await window.taher.command("volume", { value: Number(e.target.value) / 100 });

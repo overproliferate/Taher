@@ -17,6 +17,12 @@ contextBridge.exposeInMainWorld("taher", {
   setExpanded: (expanded) => ipcRenderer.send("set-expanded", expanded),
   openPanel: (name) => ipcRenderer.send("open-panel", name),
   openViewer: () => ipcRenderer.send("open-viewer"),
+  widgetHints: () => ipcRenderer.invoke("widget-hints"),
+  widgetSaveKey: (id, key) => ipcRenderer.invoke("widget-save-key", { id, key }),
+  widgetClearKey: (id) => ipcRenderer.invoke("widget-clear-key", id),
+  widgetLocal: () => ipcRenderer.invoke("widget-local"),
+  widgetPublic: (payload) => ipcRenderer.invoke("widget-public", payload || {}),
+  widgetAwake: (on) => ipcRenderer.invoke("widget-awake", !!on),
   desktopUrlForMode: (url, viewOnly) => {
     try {
       const parsed = new URL(String(url || ""));

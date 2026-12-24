@@ -1,3 +1,17 @@
+; Per-user only. Skip the install-mode page so setup cannot become a machine-wide install.
+; Taher is an add-on for the signed-in user. It does not replace the Windows shell,
+; change Winlogon, write HKLM, or modify Windows system files.
+!macro customInstallMode
+  StrCpy $isForceCurrentInstall "1"
+!macroend
+
+!macro customInstall
+  ; Register the normal per-user Run entry so the next sign-in starts Taher
+  ; for this user. HKCU only. Setup does not install for every user.
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Taher" '"$INSTDIR\Taher.exe" --opened-at-login'
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Taher"
+!macroend
+
 !macro RestoreTaskbarFallback
   IfFileExists "$LOCALAPPDATA\Taher\TaherRestore.exe" 0 +2
     ExecWait '"$LOCALAPPDATA\Taher\TaherRestore.exe"'
@@ -6,6 +20,11 @@
 !macroend
 
 !macro customUnInstall
+  ; Remove the per-user sign-in entry. This does not touch the Windows shell or Winlogon.
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Taher"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "taher"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Taher"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "taher"
   ; Stop Taher first so it cannot hide the taskbar again after restore.
   nsExec::ExecToLog 'taskkill /IM Taher.exe /F'
   nsExec::ExecToLog 'taskkill /IM TaherHelper.exe /F'
