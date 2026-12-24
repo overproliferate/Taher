@@ -1,0 +1,7 @@
+node_modules/
+dist/
+resources/
+helper/**/bin/
+helper/**/obj/
+*.pdb
+.DS_Store

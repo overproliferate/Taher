@@ -1,0 +1,61 @@
+{
+  "name": "taher",
+  "version": "1.0.0",
+  "description": "Taher — a clean Windows 11 bar, Start search, and Alt+Tab, colored from the wallpaper.",
+  "main": "electron/main.js",
+  "author": "Taher",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "publish-helper": "dotnet publish helper/Taher.Helper/Taher.Helper.csproj -c Release -o resources/helper && dotnet publish helper/Taher.Restore/Taher.Restore.csproj -c Release -o resources/helper",
+    "dist": "npm run publish-helper && electron-builder --win nsis portable --x64"
+  },
+  "build": {
+    "appId": "app.taher.desktop",
+    "productName": "Taher",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/helper",
+        "to": "helper",
+        "filter": ["TaherHelper.exe", "TaherRestore.exe"]
+      },
+      {
+        "from": "assets/wallpapers",
+        "to": "wallpapers"
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "artifactName": "Taher-${version}-${os}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "Taher-Portable-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Taher",
+      "artifactName": "Taher-Setup-${version}.exe",
+      "include": "build/installer.nsh",
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "devDependencies": {
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8"
+  }
+}
