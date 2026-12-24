@@ -23,6 +23,9 @@ contextBridge.exposeInMainWorld("taher", {
   widgetLocal: () => ipcRenderer.invoke("widget-local"),
   widgetPublic: (payload) => ipcRenderer.invoke("widget-public", payload || {}),
   widgetAwake: (on) => ipcRenderer.invoke("widget-awake", !!on),
+  notificationAccess: () => ipcRenderer.invoke("notification-access"),
+  requestNotificationAccess: () => ipcRenderer.invoke("notification-request"),
+  previewNotification: (payload) => ipcRenderer.invoke("preview-notification", payload || {}),
   desktopUrlForMode: (url, viewOnly) => {
     try {
       const parsed = new URL(String(url || ""));
@@ -37,7 +40,7 @@ contextBridge.exposeInMainWorld("taher", {
   panelReady: () => ipcRenderer.send("panel-ready"),
   quit: () => ipcRenderer.send("quit"),
   on: (channel, fn) => {
-    const allowed = ["state", "helper-event", "panel", "tick", "pill-message"];
+    const allowed = ["state", "helper-event", "panel", "tick", "pill-message", "close-widget", "notification"];
     if (!allowed.includes(channel)) return;
     ipcRenderer.on(channel, (_e, data) => fn(data));
   }

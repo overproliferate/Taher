@@ -162,7 +162,7 @@
       return `<h3>${esc(item.name)}</h3>${(state.events || []).map((e) => `<div class="event"><span>${esc(e.time)}</span><span>${esc(e.title)}</span></div>`).join("") || `<p class="date">No events.</p>`}`;
     }
     if (id === "notices") {
-      return `<h3>Notifications</h3>${(state.notifications || []).map((n) => `<div class="note-line"><span>${esc(n.body)}</span><span>${esc(n.time)}</span></div>`).join("") || `<p class="date">No notifications.</p>`}`;
+      return `<h3>Notifications</h3>${(state.notifications || []).map((n) => `<div class="note-line"><span><b>${esc(n.title || n.app || "Notification")}</b><small>${esc(n.body || "")}</small></span><span>${esc(n.time || "")}</span></div>`).join("") || `<p class="date">No notifications.</p>`}`;
     }
     if (id === "screentime") {
       const mins = Math.round((local?.openMs || 0) / 60000);

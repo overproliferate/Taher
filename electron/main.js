@@ -6,6 +6,7 @@ const { allowedDesktopUrl, desktopUrlForMode } = require("./viewer");
 const live = require("./live");
 const { WIDGETS, widgetById } = require("../src/widget-catalog");
 const startup = require("./startup");
+const notices = require("./notifications");
 const { spawn, execFile, execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
@@ -57,9 +58,7 @@ const defaultState = () => ({
   ],
   notes: "",
   stash: [],
-  notifications: [
-    { id: "n1", title: "Mail", body: "Your train tickets", time: "2m" }
-  ],
+  notifications: [],
   events: seedEvents(),
   timerEnds: 0,
   focusEnds: 0
@@ -99,6 +98,46 @@ function loadState() {
     state.widgetsRight = state.widgetsRight.filter((id) => id !== "clock");
     saveState();
   }
+  const cleaned = notices.cleanNotifications(state.notifications);
+  if (cleaned.length !== (state.notifications || []).length) {
+    state.notifications = cleaned;
+    saveState();
+  } else {
+    state.notifications = cleaned;
+  }
+}
+
+let notificationAccess = {
+  status: process.platform === "win32" ? "unspecified" : "unavailable",
+  detail: process.platform === "win32"
+    ? "Notification access is needed before Taher can show Windows notifications, including notifications mirrored from a phone."
+    : "Notification access is needed. This preview is not running on Windows, so Taher cannot read Windows or phone notifications."
+};
+
+function previewNotificationsEnabled() {
+  return process.argv.includes("--preview-notifications");
+}
+
+function withAccess(payload) {
+  return { ...payload, notificationAccess, previewNotifications: previewNotificationsEnabled() };
+}
+
+async function refreshNotificationAccess() {
+  if (!isWin) return notificationAccess;
+  const result = await helperCommand("notification-access");
+  if (result && result.status) notificationAccess = { status: result.status, detail: result.detail || "" };
+  return notificationAccess;
+}
+
+async function ingestNotification(raw, fresh) {
+  const note = notices.normalizeNotification(raw);
+  if (!note.title && !note.body) return;
+  state.notifications = notices.rememberNotification(state.notifications, note);
+  saveState();
+  await broadcastState();
+  if (!fresh || !barWin || barWin.isDestroyed()) return;
+  const code = notices.loginCodeFromNotification(note);
+  barWin.webContents.send("notification", { note, code, seconds: code ? 30 : 6 });
 }
 
 function saveState() {
@@ -237,6 +276,10 @@ function onHelperMessage(msg) {
   if (msg.type === "ready") {
     helperReady = true;
     requestShell();
+    helperCommand("notification-request").then((result) => {
+      if (result && result.status) notificationAccess = { status: result.status, detail: result.detail || "" };
+      broadcastState();
+    }).catch(() => {});
     return;
   }
   if (msg.type === "reply" && pending.has(msg.id)) {
@@ -253,6 +296,16 @@ function onHelperMessage(msg) {
     if (panelWin && !panelWin.isDestroyed()) panelWin.webContents.send("helper-event", msg);
   }
   if (msg.type === "emergency-quit") quitApp();
+  if (msg.type === "notification-access") {
+    notificationAccess = { status: msg.status || "unspecified", detail: msg.detail || "" };
+    broadcastState();
+  }
+  if (msg.type === "notification-sync" && Array.isArray(msg.items)) {
+    state.notifications = msg.items.map((item) => notices.normalizeNotification(item)).filter((note) => note.title || note.body);
+    saveState();
+    broadcastState();
+  }
+  if (msg.type === "notification" && msg.item) ingestNotification(msg.item, true);
 }
 
 function helperCommand(cmd, payload = {}) {
@@ -264,7 +317,7 @@ function helperCommand(cmd, payload = {}) {
     const timer = setTimeout(() => {
       pending.delete(id);
       resolve({ ok: false, error: "timeout" });
-    }, cmd === "windows" ? 8000 : 4000);
+    }, cmd === "windows" || cmd === "notification-request" ? 60000 : 4000);
     pending.set(id, {
       resolve: (value) => { clearTimeout(timer); resolve(value); }
     });
@@ -554,7 +607,7 @@ function publicState() {
 async function broadcastState() {
   const wall = await currentWallpaperPath();
   const palette = wall ? paletteFromImage(wall, state.theme) : null;
-  const next = { ...state, palette, agentAddress: publicState().agentAddress };
+  const next = withAccess({ ...state, palette, agentAddress: publicState().agentAddress });
   if (barWin && !barWin.isDestroyed()) barWin.webContents.send("state", next);
   if (panelWin && !panelWin.isDestroyed()) panelWin.webContents.send("state", next);
   if (viewerWin && !viewerWin.isDestroyed()) viewerWin.webContents.send("state", next);
@@ -667,6 +720,12 @@ async function mockHelper(cmd) {
   }
   if (cmd === "media") return { playing: false };
   if (cmd === "wallpaper") return { path: "" };
+  if (cmd === "notification-access" || cmd === "notification-request") {
+    return {
+      status: "unavailable",
+      detail: "Notification access is needed. This preview is not running on Windows, so Taher cannot read Windows or phone notifications."
+    };
+  }
   return { ok: true };
 }
 
@@ -724,6 +783,7 @@ function sendPanel() {
 
 function openPanel(name, extra) {
   pendingPanel = { name, extra };
+  if (barWin && !barWin.isDestroyed()) barWin.webContents.send("close-widget");
   if (panelWin && !panelWin.isDestroyed()) {
     sendPanel();
     helperCommand("mode", { start: name === "start", altTab: name === "alttab" });
@@ -1038,7 +1098,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("ready", async () => {
     const wall = await currentWallpaperPath();
     return {
-      state,
+      state: withAccess(state),
       platform: process.platform,
       palette: wall ? paletteFromImage(wall, state.theme) : null,
       wallpapers: ["starry-night.jpg", "great-wave.jpg", "water-lilies.jpg", "irises.jpg"],
@@ -1051,7 +1111,20 @@ app.whenReady().then(async () => {
       }
     };
   });
-  ipcMain.handle("get-state", () => state);
+  ipcMain.handle("get-state", () => withAccess(state));
+  ipcMain.handle("notification-access", async () => refreshNotificationAccess());
+  ipcMain.handle("notification-request", async () => {
+    if (!isWin) return refreshNotificationAccess();
+    const result = await helperCommand("notification-request");
+    if (result && result.status) notificationAccess = { status: result.status, detail: result.detail || "" };
+    await broadcastState();
+    return notificationAccess;
+  });
+  ipcMain.handle("preview-notification", async (_e, payload) => {
+    if (!previewNotificationsEnabled()) return { ok: false, error: "Preview mode is off" };
+    await ingestNotification({ ...(payload || {}), preview: true, id: payload?.id || `preview-${Date.now()}` }, true);
+    return { ok: true };
+  });
   ipcMain.handle("save-state", async (_e, patch) => {
     state = { ...state, ...patch };
     saveState();

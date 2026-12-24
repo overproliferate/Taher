@@ -6,6 +6,8 @@ using System.Text;
 using System.Text.Json;
 using System.Management;
 using Windows.Media.Control;
+using Windows.UI.Notifications;
+using Windows.UI.Notifications.Management;
 
 namespace Taher.Helper;
 
@@ -50,6 +52,7 @@ internal static class Program
 
         _hook = SetHook(HookProc);
         Emit(new { type = "ready", hook = _hook != IntPtr.Zero });
+        NotificationWatch.Start();
 
         while (_running && GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
         {
@@ -169,6 +172,12 @@ internal static class Program
                     _startOpen = root.TryGetProperty("start", out var st) && st.GetBoolean();
                     Reply(root, new { ok = true });
                     break;
+                case "notification-access":
+                    Reply(root, NotificationWatch.Status());
+                    break;
+                case "notification-request":
+                    Reply(root, NotificationWatch.Request());
+                    break;
                 case "quit":
                     RestoreTaskbar();
                     _running = false;
@@ -199,6 +208,8 @@ internal static class Program
             Console.WriteLine(json);
         }
     }
+
+    internal static void EmitNotification(object payload) => Emit(payload);
 
     private static void HideTaskbar(string bar, int height)
     {
@@ -948,5 +959,161 @@ internal static class SearchIndex
         {
             return new { ok = false, files };
         }
+    }
+}
+
+internal static class NotificationWatch
+{
+    private static readonly HashSet<uint> Seen = new();
+    private static bool _primed;
+    private static string _status = "unspecified";
+    private static string _detail = "";
+
+    public static void Start()
+    {
+        var thread = new Thread(Loop) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+    }
+
+    public static object Status() => new { status = _status, detail = _detail };
+
+    public static object Request()
+    {
+        try
+        {
+            var listener = UserNotificationListener.Current;
+            var access = listener.RequestAccessAsync().AsTask().GetAwaiter().GetResult();
+            ApplyAccess(access);
+            if (access == UserNotificationListenerAccessStatus.Allowed) Sync(listener, announceNew: false);
+        }
+        catch (Exception ex)
+        {
+            _status = "denied";
+            _detail = "Windows did not grant notification access. " + ex.Message;
+        }
+        return Status();
+    }
+
+    private static void Loop()
+    {
+        try
+        {
+            var listener = UserNotificationListener.Current;
+            ApplyAccess(listener.GetAccessStatus());
+            try
+            {
+                listener.NotificationChanged += (_, _) =>
+                {
+                    try { Sync(UserNotificationListener.Current, announceNew: true); }
+                    catch { /* Polling below still picks up the change. */ }
+                };
+            }
+            catch (Exception ex)
+            {
+                // Unpackaged processes can be refused the change event. Polling is the fallback.
+                _detail = string.IsNullOrWhiteSpace(_detail) ? ex.Message : _detail;
+            }
+
+            while (true)
+            {
+                try
+                {
+                    ApplyAccess(listener.GetAccessStatus());
+                    if (_status == "allowed") Sync(listener, announceNew: _primed);
+                }
+                catch (Exception ex)
+                {
+                    _detail = ex.Message;
+                }
+                Thread.Sleep(1200);
+            }
+        }
+        catch (Exception ex)
+        {
+            _status = "denied";
+            _detail = "Notification access is needed. " + ex.Message;
+            ProgramEmitStatus();
+        }
+    }
+
+    private static void ApplyAccess(UserNotificationListenerAccessStatus access)
+    {
+        _status = access switch
+        {
+            UserNotificationListenerAccessStatus.Allowed => "allowed",
+            UserNotificationListenerAccessStatus.Denied => "denied",
+            _ => "unspecified"
+        };
+        if (_status != "allowed")
+        {
+            _detail = "Notification access is needed before Taher can show Windows notifications, including notifications mirrored from a phone.";
+        }
+        else if (_detail.StartsWith("Notification access is needed", StringComparison.Ordinal))
+        {
+            _detail = "";
+        }
+    }
+
+    private static void Sync(UserNotificationListener listener, bool announceNew)
+    {
+        if (listener.GetAccessStatus() != UserNotificationListenerAccessStatus.Allowed) return;
+        var notes = listener.GetNotificationsAsync(NotificationKinds.Toast).AsTask().GetAwaiter().GetResult();
+        var items = new List<object>();
+        var fresh = new List<object>();
+        foreach (var note in notes)
+        {
+            try
+            {
+                var item = Read(note);
+                items.Add(item);
+                if (_primed && announceNew && Seen.Add(note.Id)) fresh.Add(item);
+                else Seen.Add(note.Id);
+            }
+            catch
+            {
+                // One unreadable notification should not hide the rest.
+            }
+        }
+        if (!_primed)
+        {
+            _primed = true;
+            Program.EmitNotification(new { type = "notification-sync", items });
+            return;
+        }
+        foreach (var item in fresh) Program.EmitNotification(new { type = "notification", item });
+    }
+
+    private static object Read(UserNotification note)
+    {
+        var app = "Windows";
+        try { app = note.AppInfo?.DisplayInfo?.DisplayName ?? app; } catch { }
+        var title = "";
+        var body = "";
+        try
+        {
+            var binding = note.Notification?.Visual?.GetBinding(KnownNotificationBindings.ToastGeneric);
+            var texts = binding?.GetTextElements();
+            if (texts != null && texts.Count > 0) title = texts[0].Text ?? "";
+            if (texts != null && texts.Count > 1)
+            {
+                body = string.Join("\n", texts.Skip(1).Select(t => t.Text).Where(t => !string.IsNullOrWhiteSpace(t)));
+            }
+        }
+        catch { }
+        return new
+        {
+            id = note.Id.ToString(),
+            app,
+            title,
+            body,
+            at = note.CreationTime.ToUnixTimeMilliseconds(),
+            time = "now"
+        };
+    }
+
+    private static void ProgramEmitStatus()
+    {
+        Program.EmitNotification(new { type = "notification-access", status = _status, detail = _detail });
     }
 }

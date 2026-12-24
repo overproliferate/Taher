@@ -7,7 +7,8 @@ This is an independent recreation. It is not affiliated with Oriel.
 ## What it does
 
 - Hides the Windows taskbar while it runs, and draws a bar at the top or bottom of the screen.
-- Widget pills sit at both ends. The center pill shows the time, then whatever is happening: now playing, a timer, a calendar event, a login code, or a message.
+- Widget pills sit at both ends. The center pill shows the time, then whatever is happening: now playing, a timer, a calendar event, a login code, or a message. A login code expands into a panel with the digits and a Copy button.
+- Windows notifications, including phone notifications that Phone Link mirrors to the PC, pop up in Taher's own panel and then stay in the notifications list. If notification access is not granted, Settings says access is needed.
 - Hover the center pill for weather, timer, focus, stash, to-dos, notifications, and the week.
 - Press the Windows key and type to search apps, files, and settings, evaluate a sum such as `18% of 240`, or run `timer 10 min` or `focus 25`.
 - Press **Ctrl+Space**, or the search button on the bar, for Spotlight: a centered search field with apps, settings, files, calculator, unit conversion, and the same timer and focus commands. Arrow keys move the selection, Enter opens it, and Esc closes it. A selected file shows a preview. Change the shortcut in Settings if Ctrl+Space is already used by an input-language switch.

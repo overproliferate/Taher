@@ -10,6 +10,7 @@ let openTimer = null;
 let pillMode = "time";
 let login = null;
 let message = null;
+let notePopTimer = null;
 
 let widgetOpen = "";
 let widgetHoverTimer = null;
@@ -60,8 +61,25 @@ function renderPill() {
   if (login && login.until > Date.now()) {
     pillMode = "code";
     const left = Math.max(0, Math.ceil((login.until - Date.now()) / 1000));
-    pill.innerHTML = `<span>Code ${login.code}</span><span class="muted">${left}s</span>`;
+    const groups = window.TaherLoginCode.groupLoginCode(login.code);
+    const tiles = groups.map((group) => [...group].map((digit) => `<span class="code-digit">${digit}</span>`).join("")).join(`<span class="code-gap" aria-hidden="true"></span>`);
+    pill.innerHTML = `
+      <span class="code-head">
+        <span class="code-key" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><circle cx="6" cy="8" r="2.4" stroke="currentColor" stroke-width="1.5"/><path d="M8.2 8H14M12.2 8v2.1M10.4 8v1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+        <span class="code-titles"><b>Login code</b><small>${escapeHtml(login.source || "Notification")}</small></span>
+        <button class="code-copy" data-copy-code type="button">${login.copied ? "Copied" : "Copy"}</button>
+      </span>
+      <span class="code-digits" data-copy-code>${tiles}</span>
+      <span class="code-count">${left}s</span>`;
+    pill.classList.add("code-open");
+    document.body.classList.add("code-open");
     return;
+  }
+  pill.classList.remove("code-open");
+  document.body.classList.remove("code-open");
+  if (login && login.until <= Date.now()) {
+    login = null;
+    if (!panelOpen && !widgetOpen && $("note-pop").hidden) window.taher.setExpanded(false);
   }
   if (message && message.until > Date.now()) {
     pillMode = "message";
@@ -137,6 +155,7 @@ function applyTheme() {
 }
 
 async function openWidget(id) {
+  if ((login && login.until > Date.now()) || !$("note-pop").hidden) return;
   if (!id) return;
   widgetOpen = id;
   setOpen(false);
@@ -157,7 +176,7 @@ function closeWidget() {
   widgetOpen = "";
   $("widget-panel").classList.remove("open");
   document.body.classList.remove("widget-open");
-  if (!panelOpen) window.taher.setExpanded(false);
+  if (!panelOpen && !(login && login.until > Date.now()) && $("note-pop").hidden) window.taher.setExpanded(false);
 }
 
 const appIcons = {
@@ -310,7 +329,7 @@ function renderPanel() {
       </div>
       <div class="card">
         <h4><span class="label">Notifications</span><span>${notes.length}</span></h4>
-        ${notes.map((n) => `<div class="note-line"><span>${escapeHtml(n.body)}</span><span>${escapeHtml(n.time)}</span></div>`).join("")}
+        ${notes.length ? notes.map((n) => `<div class="note-line"><span><b>${escapeHtml(n.title || n.app || "Notification")}</b><small>${escapeHtml(n.body || n.app || "")}</small></span><span>${escapeHtml(n.time || "")}</span></div>`).join("") : `<div class="date">No notifications.</div>`}
       </div>
     </div>
     <div class="card">
@@ -351,11 +370,12 @@ function setOpen(on) {
   document.body.classList.toggle("panel-open", on);
   $("hint").classList.remove("show");
   // A widget panel uses the same tall window. Do not collapse it while that panel is open.
-  if (on || !widgetOpen) window.taher.setExpanded(on);
+  if (on || (!widgetOpen && !login && $("note-pop").hidden)) window.taher.setExpanded(on);
   if (on) renderPanel();
 }
 
 function scheduleOpen() {
+  if ((login && login.until > Date.now()) || !$("note-pop").hidden) return;
   clearTimeout(closeTimer);
   openTimer = setTimeout(() => setOpen(true), 140);
 }
@@ -402,6 +422,8 @@ async function boot() {
     setTimeout(() => $("hint").classList.remove("show"), 6000);
   }
 
+  window.taher.on("notification", (payload) => showIncomingNotification(payload));
+
   window.taher.on("pill-message", (msg) => {
     message = {
       from: msg.from || "Taher",
@@ -409,6 +431,15 @@ async function boot() {
       until: Date.now() + Math.max(3, Number(msg.seconds) || 8) * 1000
     };
     renderPill();
+  });
+
+  window.taher.on("close-widget", () => {
+    closeWidget();
+    hideNotePop();
+    if (login) {
+      login = null;
+      renderPill();
+    }
   });
 
   window.taher.on("state", (next) => {
@@ -465,6 +496,7 @@ document.addEventListener("mouseleave", () => {
 document.body.addEventListener("mouseover", (e) => {
   const widget = e.target.closest("[data-widget]");
   if (!widget) return;
+  if ((login && login.until > Date.now()) || !$("note-pop").hidden) return;
   clearTimeout(widgetHoverTimer);
   widgetHoverTimer = setTimeout(() => openWidget(widget.dataset.widget), 220);
 });
@@ -490,12 +522,60 @@ $("pill").addEventListener("click", async (e) => {
     renderPill();
     return;
   }
-  if (pillMode === "code" && login) {
-    try { await navigator.clipboard.writeText(login.code); } catch { /* clipboard may be blocked */ }
-    login = null;
-    renderPill();
+  if (pillMode === "code" && login && e.target.closest("[data-copy-code]")) {
+    e.stopPropagation();
+    await copyLoginCode();
   }
 });
+
+async function copyLoginCode() {
+  if (!login) return;
+  try { await navigator.clipboard.writeText(login.code); } catch { /* clipboard may be blocked */ }
+  login.copied = true;
+  renderPill();
+}
+
+function showIncomingNotification(payload) {
+  const note = payload?.note;
+  if (!note) return;
+  closeWidget();
+  if (panelOpen) setOpen(false);
+  if (payload.code) {
+    login = {
+      code: payload.code,
+      source: note.app || note.title || "Notification",
+      until: Date.now() + Math.max(8, Number(payload.seconds) || 30) * 1000,
+      copied: false
+    };
+    hideNotePop();
+    window.taher.setExpanded(true);
+    window.taher.setIgnore(false);
+    renderPill();
+    return;
+  }
+  const pop = $("note-pop");
+  pop.hidden = false;
+  pop.innerHTML = `
+    <div class="note-app">${escapeHtml(note.app || "Windows")}${note.preview ? " · Preview" : ""}</div>
+    <b>${escapeHtml(note.title || note.app || "Notification")}</b>
+    <p>${escapeHtml(note.body || "")}</p>`;
+  document.body.classList.add("note-open");
+  window.taher.setExpanded(true);
+  window.taher.setIgnore(false);
+  clearTimeout(notePopTimer);
+  notePopTimer = setTimeout(hideNotePop, Math.max(3, Number(payload.seconds) || 6) * 1000);
+}
+
+function hideNotePop() {
+  clearTimeout(notePopTimer);
+  const pop = $("note-pop");
+  if (pop) {
+    pop.hidden = true;
+    pop.innerHTML = "";
+  }
+  document.body.classList.remove("note-open");
+  if (!panelOpen && !widgetOpen && !(login && login.until > Date.now())) window.taher.setExpanded(false);
+}
 
 $("pill").addEventListener("dragover", (e) => {
   e.preventDefault();

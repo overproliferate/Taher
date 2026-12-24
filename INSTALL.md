@@ -62,6 +62,7 @@ The comparison screenshots were taken on a Linux desktop with Starry Night as th
 
 - It does not replace Windows itself, change Winlogon, or modify Windows system files. It is a per-user add-on that starts at that user's sign-in, hides the taskbar while it runs, and draws Taher on top of the real desktop. Setup is not a machine-wide install.
 - Now playing uses whatever Windows already knows is playing. If nothing is reporting playback, the pill stays on the clock.
-- Login codes and messages use sample alerts in this build unless a later version is granted notification access.
+- Windows notifications, including phone notifications mirrored by Phone Link, appear in Taher only after notification access is granted. If access is missing, Settings says so and Taher does not invent notifications. Phone Link must be paired on the laptop for a Samsung phone's notifications to reach Windows.
+- A login code in a notification expands the center pill into a Login code panel with a Copy button. The code is read from the notification text.
 - Weather stays blank until a city is set in Settings. It then uses Open-Meteo and does not invent a temperature.
 - The app is not code-signed.

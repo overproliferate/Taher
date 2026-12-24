@@ -320,6 +320,12 @@ function renderAlt() {
     </div>`;
 }
 
+function notificationAccessText() {
+  const access = state?.notificationAccess || {};
+  if (access.status === "allowed") return "Notification access is on. New Windows notifications, including phone notifications mirrored by Phone Link, appear in Taher.";
+  return access.detail || "Notification access is needed before Taher can show Windows notifications, including notifications mirrored from a phone.";
+}
+
 function renderSettings() {
   scrim.style.placeItems = "start center";
   const walls = ["system", "starry-night.jpg", "great-wave.jpg", "water-lilies.jpg", "irises.jpg"];
@@ -343,6 +349,15 @@ function renderSettings() {
         <div class="date">Taher starts in dark mode. The choice is remembered.</div>
       </div>
       <label class="date"><input id="auto-start" type="checkbox" ${state.autoStart !== false ? "checked" : ""}/> Start Taher when you sign in to Windows</label>
+      <div>
+        <div class="date">Phone and Windows notifications</div>
+        <div class="date">${escapeHtml(notificationAccessText())}</div>
+        <div class="choice">
+          <button class="chip" id="notification-request" type="button">Request notification access</button>
+          <button class="chip" id="notification-settings" type="button">Open Windows notification access</button>
+        </div>
+        <div class="date">A Samsung phone shows its notifications on this PC through Phone Link, also called Link to Windows. Pair the phone in Phone Link and allow those notifications. Taher then shows them in its own panel. Taher does not invent notifications.</div>
+      </div>
       <div class="date">On by default. Taher starts for this Windows user and runs alongside Windows as an add-on. It does not replace the shell, change Winlogon, or install for every user. Turn this off to stop starting at sign-in. Quitting, crashing, or uninstalling restores the taskbar.</div>
       <div>
         <div class="date">Bar position</div>
@@ -597,7 +612,11 @@ async function boot() {
       windows = res.windows || [];
       selected = Math.min(1, Math.max(0, windows.length - 1));
       renderAlt();
-    } else if (mode === "settings") openSettings();
+    } else if (mode === "settings") {
+      const access = await window.taher.notificationAccess();
+      state = { ...state, notificationAccess: access };
+      openSettings();
+    }
     else if (mode === "quick") renderQuick();
   });
   window.taher.on("helper-event", (msg) => {
@@ -791,6 +810,16 @@ scrim.addEventListener("input", async (e) => {
   if (e.target.id === "hide") {
     state.hideTaskbar = e.target.checked;
     await window.taher.saveState({ hideTaskbar: state.hideTaskbar });
+  }
+  if (e.target.id === "notification-request") {
+    const access = await window.taher.requestNotificationAccess();
+    state = { ...state, notificationAccess: access };
+    renderSettings();
+    return;
+  }
+  if (e.target.id === "notification-settings") {
+    await window.taher.command("open", { target: "ms-settings:privacy-notifications" });
+    return;
   }
   if (e.target.id === "auto-start") {
     state.autoStart = e.target.checked;
