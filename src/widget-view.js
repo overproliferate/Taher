@@ -45,11 +45,14 @@
   function pillLabel(id, state) {
     const item = meta(id);
     const s = stats();
-    if (item.source === "account" && !connected(id)) return `<span class="muted">Not connected</span>`;
+    if (item.source === "account" && !connected(id)) {
+      return `<span class="pill-name">${esc(item.name)}</span><span class="muted pill-status">Not connected</span>`;
+    }
     if (id === "disk") {
       const d = s.drives?.[0];
       const used = d && d.totalGb ? Math.round((1 - d.freeGb / d.totalGb) * 100) : null;
-      return `<b>${used == null ? "–" : used + "%"}</b><span class="muted wide">${d ? Math.round(d.freeGb) + " GB" : ""}</span>${used == null ? "" : meter(used)}`;
+      if (used == null) return `<span class="pill-name">Disk</span><span class="muted pill-status">Unavailable</span>`;
+      return `<b>${used}%</b><span class="muted wide">${Math.round(d.freeGb)} GB</span>${meter(used)}`;
     }
     if (id === "memory") return `<b>${s.memory ?? "–"}%</b>${meter(s.memory)}`;
     if (id === "cpu") return `<b>${s.cpu == null ? "CPU" : s.cpu + "%"}</b>${s.cpu == null ? "" : meter(s.cpu)}`;
@@ -64,7 +67,7 @@
     if (id === "volume") return s.volume == null ? `<span>Sound</span>` : `<b>${Math.round(s.volume * 100)}</b>`;
     if (id === "weather" || id === "weather-glance") {
       const temp = publicCache.weather?.current?.temperature_2m;
-      return temp == null ? `<span>Weather</span>` : `<b>${Math.round(temp)}°</b><span class="muted wide">${fmtTime()}</span>`;
+      return temp == null ? `<span>Weather</span>` : `<b>${Math.round(temp)}°</b>`;
     }
     if (id === "clock") return `<b>${fmtTime()}</b>`;
     if (id === "timer") return `<b>${state.timerEnds > Date.now() ? remain(state.timerEnds) : "Timer"}</b>`;

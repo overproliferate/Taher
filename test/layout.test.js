@@ -1,0 +1,48 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const path = require("path");
+
+const css = fs.readFileSync(path.join(__dirname, "..", "src", "styles.css"), "utf8");
+const widgetView = fs.readFileSync(path.join(__dirname, "..", "src", "widget-view.js"), "utf8");
+
+test("open panels are not pulled under the bar by a negative stage margin", () => {
+  const pulled = [...css.matchAll(/body\.(?:panel-open|widget-open)[^{]*\.stage\s*\{[^}]*\}/g)].map((match) => match[0]);
+  for (const rule of pulled) {
+    assert.equal(/margin-(?:top|bottom)\s*:\s*-/.test(rule), false, rule);
+  }
+  assert.equal(/margin-top:\s*-52px/.test(css), false);
+  assert.equal(/margin-bottom:\s*-52px/.test(css), false);
+});
+
+test("a disconnected account pill keeps the widget name and a muted status", () => {
+  const vm = require("node:vm");
+  const context = { window: {}, console };
+  context.window = context;
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", "widget-catalog.js"), "utf8"), context);
+  vm.runInContext(widgetView, context);
+  for (const id of ["instagram", "stripe", "gmail"]) {
+    const html = context.TaherWidgetView.pillLabel(id, {});
+    const name = context.TaherWidgets.widgetById(id).name;
+    assert.match(html, new RegExp(name));
+    assert.match(html, /Not connected/);
+    assert.equal(html.includes('class="muted">Not connected'), false);
+  }
+});
+
+test("a crowded bar hides whole pills instead of clipping the right cluster", () => {
+  const bar = fs.readFileSync(path.join(__dirname, "..", "src", "bar.js"), "utf8");
+  const fit = bar.slice(bar.indexOf("function fitBar"), bar.indexOf("function renderPanel"));
+  assert.match(fit, /hidden = true/);
+  assert.equal(fit.includes("scrollLeft"), false);
+});
+
+test("the weather pill shows the temperature without repeating the center clock", () => {
+  const start = widgetView.indexOf('if (id === "weather" || id === "weather-glance")');
+  const end = widgetView.indexOf('if (id === "clock")');
+  assert.ok(start >= 0 && end > start);
+  const branch = widgetView.slice(start, end);
+  assert.equal(branch.includes("fmtTime"), false);
+  assert.match(branch, /temperature_2m/);
+});

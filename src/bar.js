@@ -73,6 +73,7 @@ function renderPill() {
       <span class="code-count">${left}s</span>`;
     pill.classList.add("code-open");
     document.body.classList.add("code-open");
+    fitBar();
     return;
   }
   pill.classList.remove("code-open");
@@ -134,7 +135,13 @@ const icons = {
   volume: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 6.2h2.1L8 3.8v8.4L5.1 9.8H3V6.2z" fill="#e8eef8"/><path d="M10 6.2c.8.7.8 2.9 0 3.6" stroke="#e8eef8" stroke-width="1.4" stroke-linecap="round"/></svg>`,
   clock: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.2" stroke="#e8eef8" stroke-width="1.5"/><path d="M8 5.2V8l2 1.3" stroke="#e8eef8" stroke-width="1.4" stroke-linecap="round"/></svg>`,
   start: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="2.2" width="5" height="5" rx="1.1" fill="#f7f9fc"/><rect x="8.8" y="2.2" width="5" height="5" rx="1.1" fill="#f7f9fc"/><rect x="2.2" y="8.8" width="5" height="5" rx="1.1" fill="#f7f9fc"/><rect x="8.8" y="8.8" width="5" height="5" rx="1.1" fill="#f7f9fc"/></svg>`,
-  more: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="4" cy="8" r="1.3" fill="#f7f9fc"/><circle cx="8" cy="8" r="1.3" fill="#f7f9fc"/><circle cx="12" cy="8" r="1.3" fill="#f7f9fc"/></svg>`
+  more: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="4" cy="8" r="1.3" fill="#f7f9fc"/><circle cx="8" cy="8" r="1.3" fill="#f7f9fc"/><circle cx="12" cy="8" r="1.3" fill="#f7f9fc"/></svg>`,
+  widget: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.4" y="2.4" width="11.2" height="11.2" rx="3" stroke="#d7e2f2" stroke-width="1.5"/><circle cx="8" cy="8" r="1.7" fill="#d7e2f2"/></svg>`,
+  instagram: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.3" y="2.3" width="11.4" height="11.4" rx="3.4" stroke="#f0a3c2" stroke-width="1.5"/><circle cx="8" cy="8" r="2.6" stroke="#f0a3c2" stroke-width="1.5"/><circle cx="11.2" cy="4.8" r="0.7" fill="#f0a3c2"/></svg>`,
+  youtube: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.8" y="3.6" width="12.4" height="8.8" rx="2.4" stroke="#f07171" stroke-width="1.5"/><path d="M6.6 6.2v3.6L10.2 8 6.6 6.2z" fill="#f07171"/></svg>`,
+  github: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8.2" r="5.2" stroke="#d7e2f2" stroke-width="1.5"/><path d="M5.4 12.2c.4-1.3 1.3-2 2.6-2s2.2.7 2.6 2" stroke="#d7e2f2" stroke-width="1.4" stroke-linecap="round"/></svg>`,
+  gmail: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="3.6" width="12" height="8.8" rx="1.6" stroke="#f0b4b4" stroke-width="1.5"/><path d="M2.6 4.4 8 8.4l5.4-4" stroke="#f0b4b4" stroke-width="1.4" fill="none"/></svg>`,
+  stripe: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="3.4" width="11.6" height="9.2" rx="2" stroke="#9db7ff" stroke-width="1.5"/><path d="M4.4 8h7.2" stroke="#9db7ff" stroke-width="1.5" stroke-linecap="round"/></svg>`
 };
 
 function meter(value) {
@@ -143,7 +150,7 @@ function meter(value) {
 }
 
 function widgetLabel(id) {
-  const icon = icons[id] || icons[id === "network" ? "network" : ""] || "";
+  const icon = icons[id] || icons[id === "network" ? "network" : ""] || icons.widget;
   const label = window.TaherWidgetView ? window.TaherWidgetView.pillLabel(id, state || {}) : id;
   return `${icon}${label}`;
 }
@@ -252,25 +259,51 @@ function renderWidgets() {
   fitBar();
 }
 
+function clusterKids(el) {
+  return [...el.children].filter((kid) => !kid.hidden);
+}
+
 function clusterOverflow(el) {
   const box = el.getBoundingClientRect();
-  const kids = [...el.children];
+  const kids = clusterKids(el);
   if (!kids.length) return false;
   const first = kids[0].getBoundingClientRect();
   const last = kids[kids.length - 1].getBoundingClientRect();
-  // flex-end can spill past the start edge without changing scrollWidth.
-  return first.left < box.left - 1 || last.right > box.right + 1;
+  // flex-end spills past the start edge. scrollWidth does not grow for that spill,
+  // so a left clip has to be measured from the pill boxes themselves.
+  if (first.left < box.left - 0.5 || last.right > box.right + 0.5) return true;
+  const center = $("pill")?.getBoundingClientRect();
+  if (!center) return false;
+  if (el.id === "left" && last.right > center.left - 8) return true;
+  if (el.id === "right" && first.left < center.right + 8) return true;
+  return false;
+}
+
+function hideRank(el) {
+  const id = el.dataset.widget;
+  if (!id) return 0;
+  const item = window.TaherWidgets?.widgetById(id);
+  if (item?.source === "account") return 3;
+  if (id === "weather" || id === "battery" || id === "volume" || id === "clock") return 1;
+  return 2;
 }
 
 function fitBar() {
   const left = $("left");
   const right = $("right");
   if (!left || !right) return;
+  for (const el of [...left.children, ...right.children]) el.hidden = false;
   document.body.classList.remove("bar-compact");
   if (clusterOverflow(left) || clusterOverflow(right)) document.body.classList.add("bar-compact");
-  // If a side is still wider than its space, keep the outer edge visible and let the rest scroll.
-  if (clusterOverflow(left)) left.scrollLeft = 0;
-  if (clusterOverflow(right)) right.scrollLeft = right.scrollWidth;
+  // Hide whole low-priority pills. Never leave a pill sliced by the cluster edge.
+  while (clusterOverflow(left) || clusterOverflow(right)) {
+    const candidates = [...clusterKids(left), ...clusterKids(right)]
+      .filter((el) => hideRank(el) > 0)
+      .sort((a, b) => hideRank(b) - hideRank(a));
+    const next = candidates[0];
+    if (!next) break;
+    next.hidden = true;
+  }
 }
 
 function renderPanel() {
@@ -364,6 +397,7 @@ function escapeHtml(value) {
 }
 
 function setOpen(on) {
+  if (on && ((login && login.until > Date.now()) || !$("note-pop").hidden)) return;
   if (on) closeWidget();
   panelOpen = on;
   $("panel").classList.toggle("open", on);
@@ -459,6 +493,7 @@ async function boot() {
 
   setInterval(() => {
     renderPill();
+    fitBar();
     if (panelOpen) {
       const clock = document.querySelector(".panel .clock");
       if (clock) clock.textContent = fmtTime();
@@ -538,6 +573,8 @@ async function copyLoginCode() {
 function showIncomingNotification(payload) {
   const note = payload?.note;
   if (!note) return;
+  clearTimeout(openTimer);
+  clearTimeout(widgetHoverTimer);
   closeWidget();
   if (panelOpen) setOpen(false);
   if (payload.code) {

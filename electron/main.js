@@ -14,7 +14,7 @@ const path = require("path");
 const os = require("os");
 
 const isWin = process.platform === "win32";
-const BAR_H = 68;
+const BAR_H = 76;
 
 let barWin = null;
 let panelWin = null;
