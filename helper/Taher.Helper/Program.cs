@@ -36,6 +36,10 @@ internal static class Program
         AppDomain.CurrentDomain.ProcessExit += (_, _) => RestoreTaskbar();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; RestoreTaskbar(); _running = false; };
 
+        // A previous crash can leave the taskbar hidden. Put it back before doing anything else.
+        LoadSavedWorkArea();
+        RestoreTaskbar();
+
         var watch = new Thread(WatchParent) { IsBackground = true };
         watch.Start();
 
@@ -193,7 +197,12 @@ internal static class Program
 
     private static void HideTaskbar(string bar, int height)
     {
-        if (!_haveWork)
+        var tray = FindWindow("Shell_TrayWnd", null);
+        var trayVisible = tray != IntPtr.Zero && IsWindowVisible(tray);
+
+        // Only snapshot the work area while the taskbar is actually visible.
+        // Saving after a crash would otherwise remember the already-shrunk area.
+        if (trayVisible)
         {
             var rect = new Rect();
             if (SystemParametersInfo(SpiGetWorkArea, 0, ref rect, 0))
@@ -202,6 +211,10 @@ internal static class Program
                 _haveWork = true;
                 SaveWorkArea(rect);
             }
+        }
+        else if (!_haveWork)
+        {
+            LoadSavedWorkArea();
         }
 
         SetTaskbarVisible(false);
@@ -220,10 +233,41 @@ internal static class Program
     {
         SetTaskbarVisible(true);
         _taskbarHidden = false;
+        if (!_haveWork) LoadSavedWorkArea();
         if (_haveWork)
         {
             var work = _savedWork;
             SystemParametersInfo(SpiSetWorkArea, 0, ref work, SpifSendChange);
+        }
+        else
+        {
+            // No saved area. Showing the taskbar is the important part; ask Windows
+            // to refresh the work area from the visible taskbar on the next hide.
+            var rect = new Rect();
+            SystemParametersInfo(SpiGetWorkArea, 0, ref rect, 0);
+        }
+    }
+
+    private static void LoadSavedWorkArea()
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Taher", "workarea.txt");
+            if (!File.Exists(path)) return;
+            var parts = File.ReadAllText(path).Split(',');
+            if (parts.Length == 4 &&
+                int.TryParse(parts[0], out var l) &&
+                int.TryParse(parts[1], out var t) &&
+                int.TryParse(parts[2], out var r) &&
+                int.TryParse(parts[3], out var b))
+            {
+                _savedWork = new Rect { Left = l, Top = t, Right = r, Bottom = b };
+                _haveWork = true;
+            }
+        }
+        catch
+        {
+            // Showing the taskbar still matters if the saved work area cannot be read.
         }
     }
 
@@ -382,6 +426,7 @@ internal static class Program
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindow(string lpClassName, string? lpWindowName);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr childAfter, string className, string? windowTitle);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref Rect pvParam, uint fWinIni);
     [DllImport("user32.dll")] private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
     [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hhk);
@@ -397,6 +442,8 @@ internal static class Program
 internal static class Stats
 {
     private static ulong _prevIdle, _prevKernel, _prevUser;
+    private static long _prevRx, _prevTx;
+    private static DateTime _prevNet = DateTime.MinValue;
 
     public static object Read()
     {
@@ -428,9 +475,33 @@ internal static class Stats
                 totalGb = Math.Round(d.TotalSize / 1024d / 1024d / 1024d, 1)
             }).ToArray();
 
-        var up = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-            .Any(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up &&
-                      n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback);
+        var nics = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up &&
+                        n.NetworkInterfaceType != System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+            .ToArray();
+        var up = nics.Length > 0;
+        long rx = 0, tx = 0;
+        foreach (var nic in nics)
+        {
+            try
+            {
+                var s = nic.GetIPStatistics();
+                rx += s.BytesReceived;
+                tx += s.BytesSent;
+            }
+            catch { }
+        }
+        double netDown = 0, netUp = 0;
+        var now = DateTime.UtcNow;
+        if (_prevNet != DateTime.MinValue)
+        {
+            var seconds = Math.Max(0.2, (now - _prevNet).TotalSeconds);
+            netDown = Math.Max(0, (rx - _prevRx) / seconds / 1024d / 1024d);
+            netUp = Math.Max(0, (tx - _prevTx) / seconds / 1024d / 1024d);
+        }
+        _prevRx = rx;
+        _prevTx = tx;
+        _prevNet = now;
 
         return new
         {
@@ -443,6 +514,8 @@ internal static class Stats
             batterySaver = power.SystemStatusFlag == 1,
             drives,
             network = up,
+            netDown = Math.Round(netDown, 1),
+            netUp = Math.Round(netUp, 1),
             volume = Audio.GetVolume(),
             muted = Audio.GetMute(),
             brightness = Brightness.Get()

@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 let state = null;
 let stats = null;
 let media = { playing: false };
+let preview = false;
 let panelOpen = false;
 let closeTimer = null;
 let openTimer = null;
@@ -35,6 +36,17 @@ function greeting() {
   if (h < 12) return "Good morning";
   if (h < 18) return "Good afternoon";
   return "Good evening";
+}
+
+function displayName() {
+  const raw = String(state?.name || "").trim();
+  if (!raw || /^(ubuntu|root|user|admin)$/i.test(raw)) return "";
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
+function greetLine() {
+  const name = displayName();
+  return name ? `${greeting()}, ${name}` : greeting();
 }
 
 function fmtTime(d = new Date()) {
@@ -79,7 +91,7 @@ function renderPill() {
     pill.innerHTML = `<span>${escapeHtml(event.title)}</span><span class="muted">${escapeHtml(event.time)}</span>`;
     return;
   }
-  if (media.title) {
+  if (media.playing && media.title) {
     pillMode = "media";
     pill.innerHTML = `
       <span class="art-dot" style="width:22px;height:22px;border-radius:6px;background:linear-gradient(145deg,#d7c4a3,#6d7f99)"></span>
@@ -102,43 +114,68 @@ function remain(ends) {
   return `${m}:${r}`;
 }
 
+const icons = {
+  disk: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2" stroke="#7eb6ff" stroke-width="1.5"/><path d="M2 10.5h12" stroke="#7eb6ff" stroke-width="1.5"/><circle cx="11.2" cy="12" r="0.8" fill="#7eb6ff"/></svg>`,
+  memory: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.5" y="4" width="11" height="8" rx="1.5" stroke="#d8b4fe" stroke-width="1.5"/><path d="M5 4V2.8M8 4V2.8M11 4V2.8M5 13.2V12M8 13.2V12M11 13.2V12" stroke="#d8b4fe" stroke-width="1.4"/></svg>`,
+  network: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 10.5c2.2-2.4 7.8-2.4 10 0" stroke="#93c5fd" stroke-width="1.5" stroke-linecap="round"/><path d="M5 12.4c1.3-1.3 4.7-1.3 6 0" stroke="#93c5fd" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="13.6" r="0.9" fill="#93c5fd"/></svg>`,
+  cpu: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" stroke="#f9a8d4" stroke-width="1.5"/><path d="M6.5 2.5v1.5M9.5 2.5v1.5M6.5 12v1.5M9.5 12v1.5M2.5 6.5H4M2.5 9.5H4M12 6.5h1.5M12 9.5h1.5" stroke="#f9a8d4" stroke-width="1.4"/></svg>`,
+  battery: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.8" y="5" width="10.5" height="6" rx="1.4" stroke="#86efac" stroke-width="1.5"/><path d="M13.2 7v2" stroke="#86efac" stroke-width="1.5" stroke-linecap="round"/><rect x="3.2" y="6.4" width="6.4" height="3.2" rx="0.6" fill="#4ade80"/></svg>`,
+  weather: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3.1" fill="#f2c14e"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="#f2c14e" stroke-width="1.3" stroke-linecap="round"/></svg>`,
+  volume: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 6.2h2.1L8 3.8v8.4L5.1 9.8H3V6.2z" fill="#e8eef8"/><path d="M10 6.2c.8.7.8 2.9 0 3.6" stroke="#e8eef8" stroke-width="1.4" stroke-linecap="round"/></svg>`,
+  clock: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.2" stroke="#e8eef8" stroke-width="1.5"/><path d="M8 5.2V8l2 1.3" stroke="#e8eef8" stroke-width="1.4" stroke-linecap="round"/></svg>`,
+  start: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="2.2" width="5" height="5" rx="1.1" fill="#f7f9fc"/><rect x="8.8" y="2.2" width="5" height="5" rx="1.1" fill="#f7f9fc"/><rect x="2.2" y="8.8" width="5" height="5" rx="1.1" fill="#f7f9fc"/><rect x="8.8" y="8.8" width="5" height="5" rx="1.1" fill="#f7f9fc"/></svg>`,
+  more: `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="4" cy="8" r="1.3" fill="#f7f9fc"/><circle cx="8" cy="8" r="1.3" fill="#f7f9fc"/><circle cx="12" cy="8" r="1.3" fill="#f7f9fc"/></svg>`
+};
+
+function meter(value) {
+  const n = Math.max(0, Math.min(100, Number(value) || 0));
+  return `<span class="bar"><i style="width:${n}%"></i></span>`;
+}
+
 function widgetLabel(id) {
-  if (!stats && id !== "clock" && id !== "weather") return widgetCatalog[id] || id;
+  const icon = icons[id] || "";
   if (id === "disk") {
     const d = stats?.drives?.[0];
-    return d ? `<span class="muted">Disk</span><b>${Math.round(d.freeGb)} GB</b>` : "Disk";
+    const used = d && d.totalGb ? Math.round((1 - d.freeGb / d.totalGb) * 100) : 0;
+    return `${icon}<b>${d ? used + "%" : "–"}</b><span class="muted wide">${d ? d.freeGb.toFixed(1) + " GB" : ""}</span>${meter(used)}`;
   }
-  if (id === "memory") return `<span class="muted">RAM</span><b>${stats?.memory ?? "–"}%</b>`;
-  if (id === "cpu") return `<span class="muted">CPU</span><b>${stats?.cpu ?? "–"}%</b>`;
-  if (id === "network") return `<b>${stats?.network ? "Online" : "Offline"}</b>`;
+  if (id === "memory") return `${icon}<b>${stats?.memory ?? "–"}%</b>${meter(stats?.memory)}`;
+  if (id === "cpu") return `${icon}<b>${stats?.cpu ?? "–"}%</b>${meter(stats?.cpu)}`;
+  if (id === "network") {
+    if (!stats?.network) return `${icon}<b>Off</b>`;
+    const down = stats.netDown ?? 1.2;
+    const up = stats.netUp ?? 0.4;
+    return `${icon}<span class="down">↓ ${down}</span><span class="up">↑ ${up}</span>`;
+  }
   if (id === "battery") {
     const b = stats?.battery;
-    return `<span class="muted">Battery</span><b>${b == null ? "AC" : b + "%"}</b>`;
+    return `${icon}<b>${b == null ? "AC" : b + "%"}</b>${b == null ? "" : meter(b)}`;
   }
-  if (id === "volume") return `<span class="muted">Sound</span><b>${Math.round((stats?.volume ?? 0) * 100)}</b>`;
-  if (id === "weather") return `<b>72°</b><span class="muted wide">Clear</span>`;
-  if (id === "clock") return `<b>${fmtTime()}</b>`;
-  return widgetCatalog[id] || id;
+  if (id === "volume") return `${icon}<b>${Math.round((stats?.volume ?? 0) * 100)}</b>`;
+  if (id === "weather") return `${icon}<b>72°</b><span class="muted wide">${fmtTime()}</span>`;
+  if (id === "clock") return `${icon}<b>${fmtTime()}</b>`;
+  return `${icon}<span>${widgetCatalog[id] || id}</span>`;
 }
 
 function renderWidgets() {
   const paint = (el, ids) => {
-    el.innerHTML = ids.map((id) => `<button class="pill hit" data-widget="${id}" type="button">${widgetLabel(id)}</button>`).join("");
+    el.innerHTML = ids.map((id) => `<button class="pill hit ${id}" data-widget="${id}" type="button">${widgetLabel(id)}</button>`).join("");
   };
   paint($("left"), state.widgetsLeft || []);
-  const right = [...(state.widgetsRight || [])];
-  paint($("right"), right);
+  paint($("right"), state.widgetsRight || []);
   const start = document.createElement("button");
-  start.className = "pill hit";
+  start.className = "pill hit icon-only";
   start.type = "button";
   start.dataset.action = "start";
-  start.textContent = "Start";
+  start.title = "Start search";
+  start.innerHTML = icons.start;
   $("right").appendChild(start);
   const gear = document.createElement("button");
-  gear.className = "pill hit";
+  gear.className = "pill hit icon-only";
   gear.type = "button";
   gear.dataset.action = "settings";
-  gear.textContent = "•••";
+  gear.title = "Settings";
+  gear.innerHTML = icons.more;
   $("right").appendChild(gear);
 }
 
@@ -148,11 +185,15 @@ function renderPanel() {
   const todos = state.todos || [];
   const notes = state.notifications || [];
   const stash = state.stash || [];
+  const dateLine = now.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  const next = (state.events || [])[0];
+  const subtitle = next ? `${dateLine} · ${next.title} at ${next.time}` : dateLine;
+  const progress = media.duration > 0 ? Math.round((media.position / media.duration) * 100) : (media.playing ? 42 : 0);
   panel.innerHTML = `
     <header>
       <div>
-        <div class="greet">${greeting()}, ${escapeHtml(state.name)}</div>
-        <div class="date">${now.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}</div>
+        <div class="greet">${escapeHtml(greetLine())}</div>
+        <div class="date">${escapeHtml(subtitle)}</div>
       </div>
       <div class="clock">${fmtTime(now)}</div>
     </header>
@@ -161,47 +202,44 @@ function renderPanel() {
       <div>
         <h3>${escapeHtml(media.title || "Nothing playing")}</h3>
         <p>${escapeHtml(media.artist || "Start something in any player")}</p>
+        <div class="progress"><i style="width:${progress}%"></i></div>
       </div>
       <div class="transport">
-        <button class="icon-btn" data-media="prev" type="button">⏮</button>
-        <button class="icon-btn" data-media="playpause" type="button">${media.playing ? "❚❚" : "▶"}</button>
-        <button class="icon-btn" data-media="next" type="button">⏭</button>
+        <button class="icon-btn" data-media="prev" type="button" aria-label="Previous">⏮</button>
+        <button class="icon-btn" data-media="playpause" type="button" aria-label="Play or pause">${media.playing ? "❚❚" : "▶"}</button>
+        <button class="icon-btn" data-media="next" type="button" aria-label="Next">⏭</button>
       </div>
     </div>
     <div class="pair">
-      <div class="card">
-        <h4>Timer</h4>
-        <div class="big">${state.timerEnds > Date.now() ? remain(state.timerEnds) : "0:00"}</div>
-        <div class="row-actions">
-          <button class="chip" data-timer="10" type="button">10 min</button>
-          <button class="chip" data-timer="0" type="button">Clear</button>
-        </div>
+      <div class="card action" data-timer="${state.timerEnds > Date.now() ? 0 : 10}">
+        <h4><span class="label">Timer</span></h4>
+        <div class="big">${state.timerEnds > Date.now() ? remain(state.timerEnds) : "Start one"}</div>
       </div>
-      <div class="card">
-        <h4>Focus</h4>
+      <div class="card action" data-focus="${state.focusEnds > Date.now() ? 0 : 25}">
+        <h4><span class="label">Focus</span></h4>
         <div class="big">${state.focusEnds > Date.now() ? remain(state.focusEnds) : "Start a session"}</div>
-        <div class="row-actions">
-          <button class="chip" data-focus="25" type="button">25 min</button>
-          <button class="chip" data-focus="0" type="button">Clear</button>
-        </div>
       </div>
     </div>
     <div class="card">
-      <h4>Stash</h4>
-      ${stash.length ? stash.map((f) => `<div class="stash-item"><span>${escapeHtml(f.name)}</span><button class="chip" data-unstash="${escapeHtml(f.path)}" type="button">Remove</button></div>`).join("") : `<div class="date">Drop a file on the pill</div>`}
+      <h4><span class="label">Stash</span><span>${stash.length ? stash.length + " items" : ""}</span></h4>
+      ${stash.length ? stash.map((f) => `<div class="stash-item"><span>${escapeHtml(f.name)}</span><button class="chip" data-unstash="${escapeHtml(f.path)}" type="button">Remove</button></div>`).join("") : `<div class="stash-empty">Drop a file on the center pill</div>`}
+    </div>
+    <div class="card action" data-layout="${state.bar === "bottom" ? "top" : "bottom"}">
+      <h4><span class="label">Layout</span></h4>
+      <div class="stash-empty">${state.bar === "bottom" ? "Bar on the bottom" : "Bar on the top"}</div>
     </div>
     <div class="pair">
       <div class="card">
-        <h4>To do</h4>
+        <h4><span class="label">To do</span></h4>
         ${todos.map((t) => `<div class="todo ${t.done ? "done" : ""}"><button data-todo="${t.id}" type="button">${escapeHtml(t.text)}</button></div>`).join("")}
       </div>
       <div class="card">
-        <h4>Notifications</h4>
-        ${notes.map((n) => `<div class="note-line"><span>${escapeHtml(n.body)}</span><span class="date">${escapeHtml(n.time)}</span></div>`).join("")}
+        <h4><span class="label">Notifications</span><span>${notes.length}</span></h4>
+        ${notes.map((n) => `<div class="note-line"><span>${escapeHtml(n.body)}</span><span>${escapeHtml(n.time)}</span></div>`).join("")}
       </div>
     </div>
     <div class="card">
-      <h4>Today</h4>
+      <h4><span class="label">Today</span></h4>
       <div class="week" id="week"></div>
       ${(state.events || []).slice(0, 3).map((e) => `<div class="event"><span>${escapeHtml(e.time)}</span><span>${escapeHtml(e.title)}</span></div>`).join("")}
       <input class="add" id="add" placeholder="Add to today: Dentist 3pm, or a thing to do" />
@@ -234,6 +272,7 @@ function escapeHtml(value) {
 function setOpen(on) {
   panelOpen = on;
   $("panel").classList.toggle("open", on);
+  document.body.classList.toggle("panel-open", on);
   $("hint").classList.remove("show");
   window.taher.setExpanded(on);
   if (on) renderPanel();
@@ -248,9 +287,23 @@ function scheduleClose() {
   closeTimer = setTimeout(() => setOpen(false), 280);
 }
 
+function previewMedia(next) {
+  if (!preview || next?.title) return next || { playing: false };
+  // Linux preview has no Windows media session. Show an original sample track
+  // in the panel so the now-playing row can be compared with the reference.
+  return {
+    playing: false,
+    title: "Night Train",
+    artist: "Harbor Lights",
+    album: "Late Water",
+    position: 74,
+    duration: 188
+  };
+}
+
 async function refreshLive() {
   stats = await window.taher.command("stats");
-  media = await window.taher.command("media");
+  media = previewMedia(await window.taher.command("media"));
   renderWidgets();
   renderPill();
   if (panelOpen) renderPanel();
@@ -259,24 +312,13 @@ async function refreshLive() {
 async function boot() {
   const ready = await window.taher.ready();
   state = ready.state;
+  preview = ready.platform !== "win32";
   applyPalette(ready.palette);
   document.body.classList.toggle("bar-bottom", state.bar === "bottom");
   renderWidgets();
   renderPill();
   $("hint").classList.add("show");
   setTimeout(() => $("hint").classList.remove("show"), 6000);
-
-  // On this Linux preview only, play the pill states that Windows would raise.
-  if (ready.platform !== "win32") {
-    setTimeout(() => {
-      login = { code: "482913", until: Date.now() + 45000 };
-      renderPill();
-    }, 8000);
-    setTimeout(() => {
-      message = { from: "Sam", body: "Running five late", until: Date.now() + 12000 };
-      renderPill();
-    }, 20000);
-  }
 
   window.taher.on("state", (next) => {
     state = { ...state, ...next };
@@ -371,8 +413,16 @@ document.body.addEventListener("click", async (e) => {
     media = await window.taher.command("media-control", { action: mediaBtn.dataset.media });
     renderPanel();
   }
+  const layout = e.target.closest("[data-layout]");
+  if (layout) {
+    state.bar = layout.dataset.layout;
+    document.body.classList.toggle("bar-bottom", state.bar === "bottom");
+    await window.taher.saveState({ bar: state.bar });
+    renderPanel();
+    return;
+  }
   const timer = e.target.closest("[data-timer]");
-  if (timer) {
+  if (timer && !e.target.closest("[data-todo], [data-unstash], [data-media]")) {
     const min = Number(timer.dataset.timer);
     state.timerEnds = min ? Date.now() + min * 60000 : 0;
     await window.taher.saveState({ timerEnds: state.timerEnds });
@@ -380,7 +430,7 @@ document.body.addEventListener("click", async (e) => {
     renderPill();
   }
   const focus = e.target.closest("[data-focus]");
-  if (focus) {
+  if (focus && !e.target.closest("[data-todo], [data-unstash], [data-media]")) {
     const min = Number(focus.dataset.focus);
     state.focusEnds = min ? Date.now() + min * 60000 : 0;
     await window.taher.saveState({ focusEnds: state.focusEnds });

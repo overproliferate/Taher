@@ -250,6 +250,7 @@ async function boot() {
     if (msg.type === "alt-up") activateSelected();
     if (msg.type === "alt-cancel") window.taher.closePanel();
   });
+  window.taher.panelReady();
 }
 
 scrim.addEventListener("click", async (e) => {

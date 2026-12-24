@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("taher", {
   setExpanded: (expanded) => ipcRenderer.send("set-expanded", expanded),
   openPanel: (name) => ipcRenderer.send("open-panel", name),
   closePanel: () => ipcRenderer.send("close-panel"),
+  panelReady: () => ipcRenderer.send("panel-ready"),
   quit: () => ipcRenderer.send("quit"),
   on: (channel, fn) => {
     const allowed = ["state", "helper-event", "panel", "tick"];

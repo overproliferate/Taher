@@ -46,6 +46,10 @@ If the taskbar is still missing:
 
 Uninstalling Taher from Windows Settings also runs the restore step.
 
+## Screenshots
+
+The comparison screenshots were taken on a Linux desktop with Starry Night as the wallpaper. They show the Taher bar, hover panel, Start search, and Alt+Tab. A Linux dock can still appear at the bottom of those shots. They are not a recording of Windows 11, and they do not prove that the Windows taskbar was hidden or restored.
+
 ## What this build does not do
 
 - It does not replace Windows itself. It hides the taskbar and draws Taher on top of the real desktop.

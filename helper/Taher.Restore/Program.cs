@@ -21,6 +21,7 @@ internal static class Taskbar
     public static void Show()
     {
         ShowClass("Shell_TrayWnd");
+        ShowClass("Shell_SecondaryTrayWnd");
         var secondary = IntPtr.Zero;
         while (true)
         {
@@ -52,11 +53,8 @@ internal static class Taskbar
         }
         else
         {
-            var rect = new Rect();
-            if (SystemParametersInfo(SpiGetWorkArea, 0, ref rect, 0))
-            {
-                // Leave the current work area alone if we never saved one.
-            }
+            // Showing the taskbar is the recovery. Without a saved work area,
+            // leave the current area alone rather than guessing a full-screen rect.
         }
     }
 

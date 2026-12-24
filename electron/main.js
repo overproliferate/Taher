@@ -1,11 +1,11 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, globalShortcut } = require("electron");
-const { spawn, execFile } = require("child_process");
+const { spawn, execFile, execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
 
 const isWin = process.platform === "win32";
-const BAR_H = 46;
+const BAR_H = 68;
 
 let barWin = null;
 let panelWin = null;
@@ -17,6 +17,7 @@ const pending = new Map();
 let quitting = false;
 let expanded = false;
 let state = null;
+let pendingPanel = null;
 
 const defaultState = () => ({
   bar: "top",
@@ -24,10 +25,10 @@ const defaultState = () => ({
   wallpaper: "system",
   name: os.userInfo().username || "there",
   widgetsLeft: ["disk", "memory", "network", "cpu"],
-  widgetsRight: ["weather", "battery", "volume"],
+  widgetsRight: ["battery", "volume", "weather", "clock"],
   todos: [
-    { id: "t1", text: "Book the train to Upp…", done: false },
-    { id: "t2", text: "Mail: Your train tickets", done: false }
+    { id: "t1", text: "Book the train", done: false },
+    { id: "t2", text: "Mail the train tickets", done: false }
   ],
   notes: "",
   stash: [],
@@ -41,7 +42,7 @@ const defaultState = () => ({
 
 function seedEvents() {
   const now = new Date();
-  const soon = new Date(now.getTime() + 18 * 60000);
+  const soon = new Date(now.getTime() + 95 * 60000);
   const later = new Date(now.getTime() + 3 * 3600000);
   const evening = new Date(now);
   evening.setHours(19, 30, 0, 0);
@@ -93,15 +94,41 @@ function restoreExe() {
   return null;
 }
 
-function restoreTaskbar() {
+function stashRestoreTool() {
   if (!isWin) return;
   const exe = restoreExe();
-  if (exe) {
-    try { execFile(exe, [], { windowsHide: true }); } catch { /* fallback below */ }
+  const root = process.env.LOCALAPPDATA;
+  if (!exe || !root) return;
+  try {
+    const dir = path.join(root, "Taher");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.copyFileSync(exe, path.join(dir, "TaherRestore.exe"));
+  } catch {
+    // The copy is a recovery spare. The installed restore tool still runs.
   }
-  execFile("powershell.exe", ["-NoProfile", "-Command",
-    "Add-Type -Name W -Namespace T -MemberDefinition '[DllImport(\"user32.dll\")] public static extern IntPtr FindWindow(string c, string n); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int c);'; $h=[T.W]::FindWindow('Shell_TrayWnd',$null); if($h -ne [IntPtr]::Zero){[T.W]::ShowWindow($h,5)}"
-  ], { windowsHide: true }, () => {});
+}
+
+function restoreTaskbar() {
+  if (!isWin) return;
+  const candidates = [
+    restoreExe(),
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Taher", "TaherRestore.exe") : null
+  ].filter(Boolean);
+  for (const exe of candidates) {
+    try {
+      execFileSync(exe, [], { windowsHide: true, timeout: 5000 });
+      return;
+    } catch {
+      // Try the next restore path.
+    }
+  }
+  try {
+    execFileSync("powershell.exe", ["-NoProfile", "-Command",
+      "Add-Type -Name W -Namespace T -MemberDefinition '[DllImport(\"user32.dll\")] public static extern IntPtr FindWindow(string c, string n); [DllImport(\"user32.dll\")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int c);'; $h=[T.W]::FindWindow('Shell_TrayWnd',$null); if($h -ne [IntPtr]::Zero){[T.W]::ShowWindow($h,5)}; $s=[IntPtr]::Zero; do { $s=[T.W]::FindWindowEx([IntPtr]::Zero,$s,'Shell_SecondaryTrayWnd',$null); if($s -ne [IntPtr]::Zero){[T.W]::ShowWindow($s,5)} } while($s -ne [IntPtr]::Zero)"
+    ], { windowsHide: true, timeout: 5000 });
+  } catch {
+    // Last resort failed. TaherRestore.exe is the manual recovery.
+  }
 }
 
 function startHelper() {
@@ -169,10 +196,10 @@ function helperCommand(cmd, payload = {}) {
 function mockHelper(cmd) {
   if (cmd === "stats") {
     return {
-      cpu: 18, memory: 42, memoryUsedGb: 6.7, memoryTotalGb: 16,
+      cpu: 18, memory: 37, memoryUsedGb: 5.9, memoryTotalGb: 16,
       battery: 61, charging: false, batterySaver: false,
-      drives: [{ name: "C:\\", freeGb: 214, totalGb: 512 }],
-      network: true, volume: 0.4, muted: false, brightness: 70
+      drives: [{ name: "C:\\", freeGb: 27, totalGb: 180 }],
+      network: true, netDown: 1.2, netUp: 0.4, volume: 0.4, muted: false, brightness: 70
     };
   }
   if (cmd === "windows") {
@@ -237,11 +264,17 @@ function createBar() {
   barWin.setIgnoreMouseEvents(false);
 }
 
+function sendPanel() {
+  if (!pendingPanel || !panelWin || panelWin.isDestroyed()) return;
+  panelWin.webContents.send("panel", pendingPanel);
+  panelWin.show();
+  panelWin.focus();
+}
+
 function openPanel(name, extra) {
+  pendingPanel = { name, extra };
   if (panelWin && !panelWin.isDestroyed()) {
-    panelWin.webContents.send("panel", { name, extra });
-    panelWin.show();
-    panelWin.focus();
+    sendPanel();
     helperCommand("mode", { start: name === "start", altTab: name === "alttab" });
     return;
   }
@@ -267,10 +300,7 @@ function openPanel(name, extra) {
   });
   panelWin.setAlwaysOnTop(true, "screen-saver");
   panelWin.loadFile(path.join(__dirname, "..", "src", "panel.html"));
-  panelWin.webContents.on("did-finish-load", () => {
-    panelWin.webContents.send("panel", { name, extra });
-    panelWin.focus();
-  });
+  panelWin.webContents.on("did-finish-load", () => sendPanel());
   panelWin.on("closed", () => {
     panelWin = null;
     helperCommand("mode", { start: false, altTab: false });
@@ -286,7 +316,7 @@ function closePanel() {
 async function applyShell() {
   placeBar();
   if (state.hideTaskbar && isWin) {
-    await helperCommand("hide-taskbar", { bar: state.bar, height: BAR_H + 6 });
+    await helperCommand("hide-taskbar", { bar: state.bar, height: BAR_H + 10 });
   } else {
     await helperCommand("show-taskbar");
     if (isWin) restoreTaskbar();
@@ -346,11 +376,22 @@ function paletteFromImage(filePath) {
       }
     }
     r = Math.round(r / n); g = Math.round(g / n); b = Math.round(b / n);
+    // Keep capsules dark and opaque. A light wallpaper tint made the old pills muddy.
+    const pillR = Math.min(16, Math.round(r * 0.10));
+    const pillG = Math.min(20, Math.round(g * 0.10));
+    const pillB = Math.min(30, Math.round(b * 0.14));
+    const accentMax = Math.max(ar, ag, ab);
+    if (accentMax < 140) {
+      const lift = 140 / Math.max(1, accentMax);
+      ar = Math.min(255, Math.round(ar * lift));
+      ag = Math.min(255, Math.round(ag * lift));
+      ab = Math.min(255, Math.round(ab * lift));
+    }
     return {
-      panel: `rgba(${Math.round(r * 0.22)}, ${Math.round(g * 0.22)}, ${Math.round(b * 0.28)}, 0.78)`,
-      pill: `rgba(${Math.round(r * 0.18)}, ${Math.round(g * 0.18)}, ${Math.round(b * 0.24)}, 0.72)`,
+      panel: `rgba(${pillR + 4}, ${pillG + 4}, ${pillB + 6}, 0.78)`,
+      pill: `rgba(${pillR}, ${pillG}, ${pillB}, 0.90)`,
       accent: `rgb(${ar}, ${ag}, ${ab})`,
-      text: "#f4f7fb"
+      text: "#f7f9fc"
     };
   } catch {
     return null;
@@ -365,7 +406,13 @@ async function currentWallpaperPath() {
     if (fs.existsSync(packed)) return packed;
   }
   const wall = await helperCommand("wallpaper");
-  return wall && wall.path ? wall.path : "";
+  if (wall && wall.path) return wall.path;
+  // Linux preview has no Windows wallpaper. Use Starry Night so the bar can be compared with the reference.
+  if (!isWin) {
+    const preview = path.join(__dirname, "..", "assets", "wallpapers", "starry-night.jpg");
+    if (fs.existsSync(preview)) return preview;
+  }
+  return "";
 }
 
 const gotLock = app.requestSingleInstanceLock();
@@ -378,6 +425,8 @@ if (!gotLock) {
 app.whenReady().then(async () => {
   loadState();
   startHelper();
+  stashRestoreTool();
+  restoreTaskbar();
   createBar();
   createTray();
   // Give the helper a moment to become ready, then hide the taskbar.
@@ -420,15 +469,17 @@ app.whenReady().then(async () => {
     }
   });
   ipcMain.on("open-panel", (_e, name) => openPanel(name));
+  ipcMain.on("panel-ready", () => sendPanel());
   ipcMain.on("close-panel", () => closePanel());
   ipcMain.on("quit", () => quitApp());
 
   screen.on("display-metrics-changed", () => placeBar());
 
   // Backup shortcuts. On Windows the helper also catches the real Win key and Alt+Tab.
-  globalShortcut.register("Control+Space", () => openPanel("start"));
-  globalShortcut.register("Control+Alt+Tab", () => openPanel("alttab"));
+  const startOk = globalShortcut.register("Control+Space", () => openPanel("start"));
+  const altOk = globalShortcut.register("Control+Alt+Tab", () => openPanel("alttab"));
   globalShortcut.register("Control+Alt+Shift+Q", () => quitApp());
+  if (!startOk || !altOk) console.error("Taher shortcut registration failed", { startOk, altOk });
 });
 
 app.on("before-quit", () => {
@@ -448,7 +499,13 @@ app.on("window-all-closed", () => {
 
 process.on("exit", () => restoreTaskbar());
 process.on("SIGINT", () => { restoreTaskbar(); process.exit(0); });
+process.on("SIGTERM", () => { restoreTaskbar(); process.exit(0); });
 process.on("uncaughtException", (err) => {
+  console.error(err);
+  restoreTaskbar();
+  process.exit(1);
+});
+process.on("unhandledRejection", (err) => {
   console.error(err);
   restoreTaskbar();
 });
