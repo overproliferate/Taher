@@ -10,6 +10,9 @@
   ; for this user. HKCU only. Setup does not install for every user.
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Taher" '"$INSTDIR\Taher.exe" --opened-at-login'
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Taher"
+  ; Per-user sparse identity package so the unpackaged helper can read notifications.
+  ; Current user only. Does not replace the shell, change Winlogon, or write system files.
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Import-Certificate -FilePath ''$INSTDIR\resources\identity\taher-identity.cer'' -CertStoreLocation Cert:\CurrentUser\TrustedPeople | Out-Null; Get-AppxPackage -Name Taher.Identity | Remove-AppxPackage; Add-AppxPackage -Path ''$INSTDIR\resources\identity\Taher.Identity.msix'' -ExternalLocation ''$INSTDIR''"'
 !macroend
 
 !macro RestoreTaskbarFallback
@@ -25,6 +28,7 @@
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "taher"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Taher"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "taher"
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-AppxPackage -Name Taher.Identity | Remove-AppxPackage"'
   ; Stop Taher first so it cannot hide the taskbar again after restore.
   nsExec::ExecToLog 'taskkill /IM Taher.exe /F'
   nsExec::ExecToLog 'taskkill /IM TaherHelper.exe /F'

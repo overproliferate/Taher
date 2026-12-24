@@ -976,7 +976,17 @@ internal static class NotificationWatch
         thread.Start();
     }
 
-    public static object Status() => new { status = _status, detail = _detail };
+    public static object Status() => new { status = _status, detail = _detail, identity = HasIdentity() };
+
+    private static bool HasIdentity()
+    {
+        var length = 0;
+        var result = GetCurrentPackageFullName(ref length, null);
+        return result != 15700; // APPMODEL_ERROR_NO_PACKAGE
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetCurrentPackageFullName(ref int packageFullNameLength, System.Text.StringBuilder? packageFullName);
 
     public static object Request()
     {
@@ -1045,7 +1055,11 @@ internal static class NotificationWatch
             UserNotificationListenerAccessStatus.Denied => "denied",
             _ => "unspecified"
         };
-        if (_status != "allowed")
+        if (!HasIdentity())
+        {
+            _detail = "Notification access is needed. Taher's per-user identity package is not registered, so Windows will not give this unpackaged helper notification access.";
+        }
+        else if (_status != "allowed")
         {
             _detail = "Notification access is needed before Taher can show Windows notifications, including notifications mirrored from a phone.";
         }

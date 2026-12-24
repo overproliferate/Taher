@@ -6,6 +6,7 @@ const { allowedDesktopUrl, desktopUrlForMode } = require("./viewer");
 const live = require("./live");
 const { WIDGETS, widgetById } = require("../src/widget-catalog");
 const startup = require("./startup");
+const { registerIdentity } = require("./identity");
 const notices = require("./notifications");
 const { spawn, execFile, execFileSync } = require("child_process");
 const fs = require("fs");
@@ -1087,6 +1088,19 @@ if (!gotLock) {
 app.whenReady().then(async () => {
   loadState();
   applyLoginItem();
+  if (isWin && app.isPackaged) {
+    const identity = registerIdentity({
+      packaged: true,
+      resourcesPath: process.resourcesPath,
+      execPath: process.execPath
+    });
+    if (!identity.ok && !identity.skipped) {
+      notificationAccess = {
+        status: "unspecified",
+        detail: "Notification access is needed. Taher could not register its per-user identity package. " + (identity.error || "")
+      };
+    }
+  }
   startHelper();
   stashRestoreTool();
   restoreTaskbar();

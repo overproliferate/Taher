@@ -10,6 +10,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <AssemblyName>TaherHelper</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <RootNamespace>Taher.Helper</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

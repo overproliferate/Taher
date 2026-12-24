@@ -357,6 +357,7 @@ function renderSettings() {
           <button class="chip" id="notification-settings" type="button">Open Windows notification access</button>
         </div>
         <div class="date">A Samsung phone shows its notifications on this PC through Phone Link, also called Link to Windows. Pair the phone in Phone Link and allow those notifications. Taher then shows them in its own panel. Taher does not invent notifications.</div>
+        <div class="date">Windows may still show its own toast beside Taher's panel. Taher does not change Focus Assist or Windows notification settings. To hide the Windows banner and keep the notification readable by Taher, turn off banners for that app in Windows Settings, System, Notifications.</div>
       </div>
       <div class="date">On by default. Taher starts for this Windows user and runs alongside Windows as an add-on. It does not replace the shell, change Winlogon, or install for every user. Turn this off to stop starting at sign-in. Quitting, crashing, or uninstalling restores the taskbar.</div>
       <div>

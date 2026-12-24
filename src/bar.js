@@ -67,7 +67,7 @@ function renderPill() {
       <span class="code-head">
         <span class="code-key" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none"><circle cx="6" cy="8" r="2.4" stroke="currentColor" stroke-width="1.5"/><path d="M8.2 8H14M12.2 8v2.1M10.4 8v1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
         <span class="code-titles"><b>Login code</b><small>${escapeHtml(login.source || "Notification")}</small></span>
-        <button class="code-copy" data-copy-code type="button">${login.copied ? "Copied" : "Copy"}</button>
+        <button class="code-copy" data-copy-code type="button">${login.copied ? `<span class="code-check" aria-hidden="true">✓</span>Copied` : "Copy"}</button>
       </span>
       <span class="code-digits" data-copy-code>${tiles}</span>
       <span class="code-count">${left}s</span>`;
@@ -556,7 +556,7 @@ function showIncomingNotification(payload) {
   const pop = $("note-pop");
   pop.hidden = false;
   pop.innerHTML = `
-    <div class="note-app">${escapeHtml(note.app || "Windows")}${note.preview ? " · Preview" : ""}</div>
+    <div class="note-app"><img class="note-mark mark-on-dark" src="../assets/mark-on-dark.svg" alt="" /><img class="note-mark mark-on-light" src="../assets/mark.svg" alt="" /><span>${escapeHtml(note.app || "Windows")}</span></div>
     <b>${escapeHtml(note.title || note.app || "Notification")}</b>
     <p>${escapeHtml(note.body || "")}</p>`;
   document.body.classList.add("note-open");

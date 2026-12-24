@@ -440,11 +440,11 @@ body.code-open .bar-row { height: auto; align-items: flex-start; }
 .code-key {
   width: 28px;
   height: 28px;
-  border-radius: 9px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
-  background: rgba(255, 255, 255, 0.08);
-  color: #f7f9fc;
+  background: #22c55e;
+  color: #052e16;
   flex: 0 0 auto;
 }
 .code-key svg { width: 16px; height: 16px; }
@@ -459,7 +459,11 @@ body.code-open .bar-row { height: auto; align-items: flex-start; }
   padding: 5px 12px;
   font-size: 13px;
   font-weight: 750;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
+.code-check { font-size: 13px; line-height: 1; }
 .code-digits { display: flex; justify-content: center; align-items: center; gap: 6px; cursor: pointer; }
 .code-gap { width: 12px; }
 .code-digit {
@@ -490,7 +494,18 @@ body.note-open .stage { justify-content: center; }
   color: #f7f9fc;
 }
 .note-pop[hidden] { display: none; }
-.note-pop .note-app { color: rgba(247, 249, 252, 0.72); font-size: 12px; font-weight: 700; }
+.note-pop .note-app {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: rgba(247, 249, 252, 0.78);
+  font-size: 12px;
+  font-weight: 700;
+}
+.note-mark { width: 14px; height: 14px; display: block; }
+.note-app .mark-on-light { display: none; }
+body.theme-light .note-app .mark-on-dark { display: none; }
+body.theme-light .note-app .mark-on-light { display: block; }
 .note-pop b { display: block; margin-top: 2px; font-size: 16px; }
 .note-pop p { margin: 4px 0 0; color: rgba(247, 249, 252, 0.86); font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
 body.theme-light .note-pop,
