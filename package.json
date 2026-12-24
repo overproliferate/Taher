@@ -9,7 +9,7 @@
     "start": "electron .",
     "publish-helper": "dotnet publish helper/Taher.Helper/Taher.Helper.csproj -c Release -o resources/helper && dotnet publish helper/Taher.Restore/Taher.Restore.csproj -c Release -o resources/helper",
     "dist": "npm run publish-helper && electron-builder --win nsis portable --x64",
-    "test": "node --test test/ai.test.js test/agent.test.js"
+    "test": "node --test test/ai.test.js test/agent.test.js test/viewer.test.js"
   },
   "build": {
     "appId": "app.taher.desktop",

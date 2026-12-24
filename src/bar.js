@@ -212,6 +212,13 @@ function renderWidgets() {
   aiBtn.title = "AI";
   aiBtn.innerHTML = `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2 9.1 5.6 12.6 6.7 9.1 7.8 8 11.2 6.9 7.8 3.4 6.7 6.9 5.6 8 2.2z" fill="#f7f9fc"/><path d="M12.4 10.2 13 12l1.8.6L13 13.2 12.4 15 11.8 13.2 10 12.6 11.8 12 12.4 10.2z" fill="#c4b5fd"/></svg>`;
   $("right").appendChild(aiBtn);
+  const desk = document.createElement("button");
+  desk.className = "pill hit icon-only";
+  desk.type = "button";
+  desk.dataset.action = "viewer";
+  desk.title = "Jarvis desktop";
+  desk.innerHTML = `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="8" rx="1.4" stroke="#f7f9fc" stroke-width="1.4"/><path d="M6 13.2h4M8 11v2.2" stroke="#f7f9fc" stroke-width="1.4" stroke-linecap="round"/></svg>`;
+  $("right").appendChild(desk);
   const gear = document.createElement("button");
   gear.className = "pill hit icon-only";
   gear.type = "button";
@@ -465,6 +472,7 @@ document.body.addEventListener("click", async (e) => {
   if (action?.dataset.action === "start") window.taher.openPanel("start");
   if (action?.dataset.action === "spotlight") window.taher.openPanel("spotlight");
   if (action?.dataset.action === "ai") window.taher.openPanel("ai");
+  if (action?.dataset.action === "viewer") window.taher.openViewer();
   if (action?.dataset.action === "settings") window.taher.openPanel("settings");
 
   const mediaBtn = e.target.closest("[data-media]");

@@ -2,6 +2,7 @@ const { app, BrowserWindow, Tray, Menu, ipcMain, screen, nativeImage, globalShor
 const ai = require("./ai");
 const crypto = require("crypto");
 const { createAgentServer, HOST } = require("./agent");
+const { allowedDesktopUrl, desktopUrlForMode } = require("./viewer");
 const { spawn, execFile, execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
@@ -12,6 +13,7 @@ const BAR_H = 68;
 
 let barWin = null;
 let panelWin = null;
+let viewerWin = null;
 let tray = null;
 let helper = null;
 let helperBuf = "";
@@ -34,6 +36,7 @@ const defaultState = () => ({
   aiProvider: "grok",
   aiModels: {},
   aiInterface: true,
+  desktopUrl: "",
   todos: [
     { id: "t1", text: "Book the train", done: false },
     { id: "t2", text: "Mail the train tickets", done: false }
@@ -74,6 +77,7 @@ function loadState() {
     state = defaultState();
   }
   if (!state.name) state.name = os.userInfo().username || "there";
+  state.desktopUrl = allowedDesktopUrl(state.desktopUrl);
   // Older saves kept a second clock beside the weather pill. Keep one weather/clock pill.
   if (Array.isArray(state.widgetsRight) && state.widgetsRight.includes("weather") && state.widgetsRight.includes("clock")) {
     state.widgetsRight = state.widgetsRight.filter((id) => id !== "clock");
@@ -491,6 +495,7 @@ async function broadcastState() {
   const next = { ...state, palette, agentAddress: publicState().agentAddress };
   if (barWin && !barWin.isDestroyed()) barWin.webContents.send("state", next);
   if (panelWin && !panelWin.isDestroyed()) panelWin.webContents.send("state", next);
+  if (viewerWin && !viewerWin.isDestroyed()) viewerWin.webContents.send("state", next);
 }
 
 async function syncAgentServer() {
@@ -694,6 +699,36 @@ function closePanel() {
   helperCommand("mode", { start: false, altTab: false });
 }
 
+function openViewer() {
+  if (viewerWin && !viewerWin.isDestroyed()) {
+    viewerWin.show();
+    viewerWin.focus();
+    return;
+  }
+  const display = screen.getPrimaryDisplay().bounds;
+  const width = Math.min(1100, display.width - 80);
+  const height = Math.min(740, display.height - 120);
+  viewerWin = new BrowserWindow({
+    x: display.x + Math.round((display.width - width) / 2),
+    y: display.y + Math.round((display.height - height) / 2),
+    width,
+    height,
+    minWidth: 640,
+    minHeight: 420,
+    title: "Jarvis desktop",
+    autoHideMenuBar: true,
+    backgroundColor: "#0b1018",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: true
+    }
+  });
+  viewerWin.loadFile(path.join(__dirname, "..", "src", "viewer.html"));
+  viewerWin.on("closed", () => { viewerWin = null; });
+}
+
 async function applyShell() {
   placeBar();
   if (state.hideTaskbar && isWin) {
@@ -716,6 +751,7 @@ function createTray() {
     { label: "Start search", click: () => openPanel("start") },
     { label: "Spotlight", click: () => openPanel("spotlight") },
     { label: "AI", click: () => openPanel("ai") },
+    { label: "Jarvis desktop", click: () => openViewer() },
     { type: "separator" },
     { label: "Show Windows taskbar", click: async () => {
       state.hideTaskbar = false;
@@ -833,6 +869,10 @@ app.whenReady().then(async () => {
     if (patch.spotlightShortcut) registerShortcuts();
     if (patch.searchFolders) fileCache = { at: 0, key: "", files: [] };
     if (patch.aiInterface !== undefined) await syncAgentServer();
+    if (patch.desktopUrl !== undefined) {
+      state.desktopUrl = allowedDesktopUrl(patch.desktopUrl);
+      saveState();
+    }
     if (patch.bar || patch.hideTaskbar !== undefined || patch.wallpaper) {
       if (patch.wallpaper && patch.wallpaper !== "system") {
         const file = await currentWallpaperPath();
@@ -843,6 +883,7 @@ app.whenReady().then(async () => {
     const wall = await currentWallpaperPath();
     const palette = wall ? paletteFromImage(wall) : null;
     if (barWin) barWin.webContents.send("state", { ...state, palette });
+    if (viewerWin && !viewerWin.isDestroyed()) viewerWin.webContents.send("state", { ...state, palette });
     return state;
   });
   ipcMain.handle("helper", async (_e, cmd, payload) => helperCommand(cmd, payload));
@@ -873,6 +914,7 @@ app.whenReady().then(async () => {
     }
   });
   ipcMain.on("open-panel", (_e, name) => openPanel(name));
+  ipcMain.on("open-viewer", () => openViewer());
   ipcMain.on("panel-ready", () => sendPanel());
   ipcMain.on("close-panel", () => closePanel());
   ipcMain.on("quit", () => quitApp());

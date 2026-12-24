@@ -375,6 +375,12 @@ function renderSettings() {
         <input class="search" id="spot-folders" value="${escapeHtml((state.searchFolders || []).join("; "))}" placeholder="Desktop; Documents; Downloads; Pictures" />
         <div class="date">Folder names, or full paths, separated by semicolons.</div>
       </div>
+      <div>
+        <div class="date">Jarvis desktop URL</div>
+        <input class="search" id="desktop-url" value="${escapeHtml(state.desktopUrl || "")}" placeholder="https:// or http:// noVNC page" />
+        <div class="date">Leave this empty until the desktop connection is set. Taher does not store a default address, password, or token.</div>
+        <button class="chip" id="open-viewer" type="button">Open Jarvis desktop</button>
+      </div>
       <label class="date"><input id="ai-interface" type="checkbox" ${state.aiInterface !== false ? "checked" : ""}/> Let a local AI agent talk to Taher in the background</label>
       <div class="date">The agent interface stays on this PC at ${escapeHtml(state.agentAddress || "127.0.0.1")}. It cannot quit Taher, change the taskbar, or change API keys. The token is stored in Taher's app data.</div>
       <label class="date"><input id="hide" type="checkbox" ${state.hideTaskbar ? "checked" : ""}/> Hide the Windows taskbar while Taher runs</label>
@@ -594,6 +600,10 @@ scrim.addEventListener("click", async (e) => {
     await renderAi();
     return;
   }
+  if (e.target.id === "open-viewer") {
+    window.taher.openViewer();
+    return;
+  }
   if (e.target.id === "ai-settings") {
     mode = "settings";
     await openSettings();
@@ -649,6 +659,11 @@ scrim.addEventListener("change", async (e) => {
     if (key) await window.taher.aiSaveKey(e.target.dataset.aiKey, key);
     e.target.value = "";
     await openSettings();
+    return;
+  }
+  if (e.target.id === "desktop-url") {
+    state.desktopUrl = e.target.value.trim();
+    await window.taher.saveState({ desktopUrl: state.desktopUrl });
     return;
   }
   if (e.target.id === "spot-folders") {

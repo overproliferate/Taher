@@ -28,6 +28,7 @@ Do this on the laptop yourself. Nothing here installs Taher remotely.
 - Press **Alt+Tab** to switch windows. Type part of a name to filter.
 - Open **AI** from the bar, or choose Ask AI in Spotlight. Pick Grok, Gemini, Claude, or ChatGPT. Each one needs your own API key, saved in Settings. Without a key, the panel says so and does not call the provider.
 - A local AI agent can talk to the running app at `127.0.0.1` without taking over the bar. See `AI-INTERFACE.md`. Turn that interface off in Settings if you do not want it.
+- Click the monitor button on the bar, or **Open Jarvis desktop** in Settings, to watch the remote desktop. It opens view only. Use **Take control** only when a task should be handed over. Set the noVNC or remote desktop URL in Settings first.
 - Click a status pill, or the sound pill, for quick controls.
 - Drag a file onto the center pill to stash it.
 - Open Settings from **•••** to move the bar, pick a wallpaper, and add or remove widgets.

@@ -17,6 +17,7 @@ This is an independent recreation. It is not affiliated with Oriel.
 - Settings change bar position, wallpaper, which widgets are shown, the Spotlight shortcut, and the default AI assistant.
 - The AI panel talks to Grok, Gemini, Claude, or ChatGPT with your own API key. Usage shown is counted on this PC from the provider’s reply, not from a billing account.
 - A local agent interface on `127.0.0.1` can read Taher and make the same kinds of changes while the human bar stays usable. See [AI-INTERFACE.md](AI-INTERFACE.md).
+- The Jarvis desktop button opens a separate window for a remote desktop URL set in Settings. It starts in view only. Take control hands the mouse and keyboard to that desktop, and Return to view only switches back.
 
 ## Safety
 

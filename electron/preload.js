@@ -16,6 +16,17 @@ contextBridge.exposeInMainWorld("taher", {
   setIgnore: (ignore) => ipcRenderer.send("set-ignore", ignore),
   setExpanded: (expanded) => ipcRenderer.send("set-expanded", expanded),
   openPanel: (name) => ipcRenderer.send("open-panel", name),
+  openViewer: () => ipcRenderer.send("open-viewer"),
+  desktopUrlForMode: (url, viewOnly) => {
+    try {
+      const parsed = new URL(String(url || ""));
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+      parsed.searchParams.set("view_only", viewOnly ? "true" : "false");
+      return parsed.toString();
+    } catch {
+      return "";
+    }
+  },
   closePanel: () => ipcRenderer.send("close-panel"),
   panelReady: () => ipcRenderer.send("panel-ready"),
   quit: () => ipcRenderer.send("quit"),
