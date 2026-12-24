@@ -120,18 +120,42 @@ function spotLocalResults() {
   return out;
 }
 
+function spotGroup(item) {
+  if (item.kind === "math" || item.kind === "units") return "Calculator";
+  if (item.kind === "app") return "Apps";
+  if (item.kind === "setting") return "Settings";
+  if (item.kind === "file" || item.kind === "folder") return "Files";
+  if (item.kind === "timer" || item.kind === "focus") return "Commands";
+  return "Suggestions";
+}
+
+function spotIcon(item) {
+  const letter = String(item.name || "?").trim()[0] || "?";
+  return `<span class="spot-icon">${escapeHtml(letter.toUpperCase())}</span>`;
+}
+
 function renderSpotlight() {
   scrim.style.placeItems = "start center";
   const preview = spotPreview;
+  const selectedItem = spotResults[selected];
+  let lastGroup = "";
+  const rows = spotResults.map((r, i) => {
+    const group = spotGroup(r);
+    const heading = group === lastGroup ? "" : `<div class="spot-group">${escapeHtml(group)}</div>`;
+    lastGroup = group;
+    return `${heading}<button class="result ${i === selected ? "active" : ""}" data-spot="${i}" type="button">
+      ${spotIcon(r)}<span>${escapeHtml(r.name)}</span><small>${escapeHtml(r.detail || r.kind)}</small>
+    </button>`;
+  }).join("");
   scrim.innerHTML = `
     <div class="spot">
-      <input class="spot-field" id="spot" placeholder="Search apps, files, settings, or type a sum" value="${escapeHtml(query)}" />
+      <label class="spot-field">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12.4 12.4 17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <input id="spot" placeholder="Spotlight Search" value="${escapeHtml(query)}" />
+      </label>
       <div class="spot-body">
         <div class="spot-results">
-          ${spotResults.map((r, i) => `
-            <button class="result ${i === selected ? "active" : ""}" data-spot="${i}" type="button">
-              <span>${escapeHtml(r.name)}</span><small>${escapeHtml(r.detail || r.kind)}</small>
-            </button>`).join("") || `<div class="date">${query ? "No matches" : "Type to search this PC"}</div>`}
+          ${rows || `<div class="date">${query ? "No matches" : "Type to search this PC"}</div>`}
           <div class="date spot-source">${spotSource === "index" ? "Windows search index" : spotSource === "scan" ? "Folder scan" : ""}</div>
         </div>
         <aside class="spot-preview">
@@ -141,7 +165,11 @@ function renderSpotlight() {
             <span>${escapeHtml(preview.kind || "")}</span>
             <span>${escapeHtml(preview.size || "")}</span>
             <span>${escapeHtml(preview.modified || "")}</span>
-          ` : `<div class="date">Select a file to preview its name, type, size, and date.</div>`}
+          ` : selectedItem ? `
+            <div class="spot-file">${escapeHtml((selectedItem.name || "?").slice(0, 1).toUpperCase())}</div>
+            <b>${escapeHtml(selectedItem.name)}</b>
+            <span>${escapeHtml(selectedItem.detail || selectedItem.kind || "")}</span>
+          ` : `<div class="date">Select a result to preview it.</div>`}
         </aside>
       </div>
     </div>`;

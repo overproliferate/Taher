@@ -38,6 +38,18 @@ test("a crowded bar hides whole pills instead of clipping the right cluster", ()
   assert.equal(fit.includes("scrollLeft"), false);
 });
 
+test("the sound hover panel includes a volume slider and mute", () => {
+  const vm = require("node:vm");
+  const context = { window: {}, console };
+  context.window = context;
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "src", "widget-catalog.js"), "utf8"), context);
+  vm.runInContext(widgetView, context);
+  const html = context.TaherWidgetView.panelHtml("volume", {});
+  assert.match(html, /id="widget-volume"/);
+  assert.match(html, /data-mute=/);
+});
+
 test("the weather pill shows the temperature without repeating the center clock", () => {
   const start = widgetView.indexOf('if (id === "weather" || id === "weather-glance")');
   const end = widgetView.indexOf('if (id === "clock")');

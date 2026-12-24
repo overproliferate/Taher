@@ -909,17 +909,32 @@ async function syncAgentServer() {
   fs.writeFileSync(path.join(app.getPath("userData"), "agent-endpoint.json"), JSON.stringify({ host: HOST, port }, null, 2));
 }
 
-async function mockHelper(cmd) {
+const previewControls = { volume: 0.38, muted: false, brightness: 70 };
+
+async function mockHelper(cmd, payload = {}) {
   if (cmd === "stats") {
     live.readStats();
     await new Promise((resolve) => setTimeout(resolve, 160));
-    return live.readStats();
+    return { ...live.readStats(), volume: previewControls.volume, muted: previewControls.muted, brightness: previewControls.brightness };
+  }
+  if (cmd === "volume") {
+    previewControls.volume = Math.max(0, Math.min(1, Number(payload.value) || 0));
+    previewControls.muted = false;
+    return { volume: previewControls.volume, muted: previewControls.muted };
+  }
+  if (cmd === "mute") {
+    previewControls.muted = !!payload.value;
+    return { volume: previewControls.volume, muted: previewControls.muted };
+  }
+  if (cmd === "brightness") {
+    previewControls.brightness = Math.max(0, Math.min(100, Number(payload.value) || 0));
+    return { brightness: previewControls.brightness };
   }
   if (cmd === "windows") {
     return {
       sample: true,
       windows: [
-        { hwnd: "1", title: "Project notes", process: "notepad", sample: true },
+        { hwnd: "1", title: "Project notes", process: "notepad", sample: true, foreground: true },
         { hwnd: "2", title: "Downloads", process: "explorer", sample: true },
         { hwnd: "3", title: "Starry Night reference", process: "msedge", sample: true },
         { hwnd: "4", title: "Windows PowerShell", process: "powershell", sample: true },
@@ -1081,7 +1096,7 @@ function openViewer() {
 async function applyShell() {
   placeBar();
   if (state.hideTaskbar && isWin) {
-    await helperCommand("hide-taskbar", { bar: state.bar, height: BAR_H + 10 });
+    await helperCommand("hide-taskbar", { bar: state.bar, height: BAR_H + 12 });
   } else {
     await helperCommand("show-taskbar");
     if (isWin) restoreTaskbar();
@@ -1185,7 +1200,7 @@ function widgetHints() {
 }
 
 async function widgetLocal() {
-  const stats = isWin ? await helperCommand("stats") : live.readStats();
+  const stats = await helperCommand("stats");
   if (!isWin && stats.cpu == null) {
     await new Promise((resolve) => setTimeout(resolve, 180));
     Object.assign(stats, live.readStats());

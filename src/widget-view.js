@@ -5,6 +5,7 @@
   let publicCache = {};
   let stopwatch = { running: false, started: 0, elapsed: 0 };
   let picked = "#6ea0e6";
+  let aiInfo = null;
 
   function esc(value) {
     return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
@@ -45,6 +46,7 @@
   function pillLabel(id, state) {
     const item = meta(id);
     const s = stats();
+    if (id === "ai") return `<span class="pill-name">AI limits</span>`;
     if (item.source === "account" && !connected(id)) {
       return `<span class="pill-name">${esc(item.name)}</span><span class="muted pill-status">Not connected</span>`;
     }
@@ -64,7 +66,10 @@
     if (id === "battery" || id.startsWith("battery-")) {
       return `<b>${s.battery == null ? "AC" : s.battery + "%"}</b>${s.battery == null ? "" : meter(s.battery)}`;
     }
-    if (id === "volume") return s.volume == null ? `<span>Sound</span>` : `<b>${Math.round(s.volume * 100)}</b>`;
+    if (id === "volume") {
+      if (s.volume == null) return `<span>Sound</span>`;
+      return `<b>${s.muted ? "Muted" : Math.round(s.volume * 100)}</b>`;
+    }
     if (id === "weather" || id === "weather-glance") {
       const temp = publicCache.weather?.current?.temperature_2m;
       return temp == null ? `<span>Weather</span>` : `<b>${Math.round(temp)}°</b>`;
@@ -88,9 +93,27 @@
   function panelHtml(id, state) {
     const item = meta(id);
     const s = stats();
+    if (id === "ai") {
+      const usage = aiInfo?.usage || {};
+      const rowsHtml = ["grok", "gemini", "claude", "openai", "jarvis"].map((provider) => {
+        const today = usage[provider]?.today;
+        const label = { grok: "Grok", gemini: "Gemini", claude: "Claude", openai: "ChatGPT", jarvis: "Jarvis" }[provider];
+        if (!today) return `<div class="event"><span>${label}</span><span>No local count yet</span></div>`;
+        if (provider === "jarvis") return `<div class="event"><span>${label}</span><span>${today.sent || 0} sent · ${today.replies || 0} replies</span></div>`;
+        return `<div class="event"><span>${label}</span><span>${today.requests || 0} requests today</span></div>`;
+      }).join("");
+      return `<h3>AI limits</h3><p class="date">These are Taher's own counts on this PC. They are not the provider's billing limit.</p>${rowsHtml}<button class="chip" data-open-panel="ai" type="button">Open AI</button>`;
+    }
+    if (id === "stash") {
+      const stash = state.stash || [];
+      return `<h3>Stash</h3>${stash.length ? stash.map((file) => `<div class="stash-item"><button class="chip" data-open-stash="${esc(file.path)}" type="button">${esc(file.name)}</button><button class="chip" data-unstash="${esc(file.path)}" type="button">Remove</button></div>`).join("") : `<p class="date">Drop a file on the center pill to stash it.</p>`}`;
+    }
     if (item.source === "account") {
       if (!connected(id)) {
-        return `<h3>${esc(item.name)}</h3>${notConnected(item)}<p class="date">Save a key for this widget in Settings. The key stays on this PC and is shown only as a short hint.</p>`;
+        return `<h3>${esc(item.name)}</h3>${notConnected(item)}<p class="date">Save a key for this widget in Settings. The key stays on this PC and is shown only as a short hint.</p><button class="chip" data-open-panel="settings" type="button">Open Settings</button>`;
+      }
+      if (id === "gmail") {
+        return `<h3>Gmail</h3><div class="need">A Gmail key is saved (${esc(hints[id])}). Taher does not read the mailbox or invent an unread count. Open Gmail to see recent mail.</div><button class="chip" data-launch="https://mail.google.com" type="button">Open Gmail</button>`;
       }
       return `<h3>${esc(item.name)}</h3><div class="need">A key is saved (${esc(hints[id])}). Live account figures are shown only when this service returns them. No balance is invented here.</div>`;
     }
@@ -105,10 +128,12 @@
       return `<h3>Storage</h3>${drives.map((d) => `<div class="event"><span>${esc(d.name)}</span><span>${d.freeGb} GB free of ${d.totalGb} GB</span></div>`).join("") || `<p class="date">Storage reading unavailable.</p>`}`;
     }
     if (id === "net" || id === "network") {
-      return `<h3>Network</h3><div class="big">${s.network ? "Connected" : "Offline"}</div><p class="date">${s.netDown == null ? "Transfer speed is not available yet." : `Down ${s.netDown} MB/s · Up ${s.netUp} MB/s`}</p>`;
+      const addresses = s.addresses || [];
+      return `<h3>Network</h3><div class="big">${s.network ? "Connected" : "Offline"}</div><p class="date">${s.netDown == null ? "Transfer speed is not available yet." : `Down ${s.netDown} MB/s · Up ${s.netUp} MB/s`}</p>${addresses.map((a) => `<div class="event"><span>${esc(a.name)}</span><span>${esc(a.address)}</span></div>`).join("")}<button class="chip" data-launch="ms-settings:network" type="button">Open network settings</button>`;
     }
     if (id === "battery" || id.startsWith("battery-")) {
-      return `<h3>${esc(item.name)}</h3><div class="big">${s.battery == null ? "No battery" : s.battery + "%"}</div><p class="date">${s.battery == null ? "This PC is not reporting a battery." : (s.charging ? "Charging" : "On battery")}</p>`;
+      const left = s.batteryMinutes == null ? "" : ` · about ${s.batteryMinutes} min left`;
+      return `<h3>${esc(item.name)}</h3><div class="big">${s.battery == null ? "No battery" : s.battery + "%"}</div><p class="date">${s.battery == null ? "This PC is not reporting a battery." : `${s.charging ? "Charging" : "On battery"}${s.batterySaver ? " · Battery saver on" : ""}${left}`}</p><button class="chip" data-launch="ms-settings:batterysaver" type="button">Open battery settings</button>`;
     }
     if (id === "devices") {
       const devices = s.devices || local?.stats?.devices || [];
@@ -125,7 +150,10 @@
       return `<h3>Uptime</h3><div class="big">${hours == null ? "Unavailable" : hours + "h " + mins + "m"}</div>`;
     }
     if (id === "temp") return `<h3>Temperature</h3><div class="big">${s.tempC == null ? "Unavailable" : s.tempC + "°C"}</div>`;
-    if (id === "brightness") return `<h3>Brightness</h3><div class="big">${s.brightness == null ? "Unavailable" : s.brightness}</div><p class="date">Windows reports this when the display supports it.</p>`;
+    if (id === "brightness") {
+      const value = s.brightness == null ? 70 : s.brightness;
+      return `<h3>Brightness</h3><div class="big" id="brightness-readout">${s.brightness == null ? "Unavailable" : s.brightness}</div><input class="widget-range" id="widget-brightness" type="range" min="0" max="100" value="${value}" ${s.brightness == null ? "disabled" : ""} /><p class="date">Drag to change the display brightness when this PC reports it.</p>`;
+    }
     if (id === "ip") {
       const list = s.addresses || [];
       return `<h3>Internet address</h3>${list.length ? list.map((a) => `<div class="event"><span>${esc(a.name)}</span><span>${esc(a.address)}</span></div>`).join("") : `<p class="date">No local address found.</p>`}`;
@@ -272,10 +300,22 @@
     if (id === "osk") return `<h3>On-screen keyboard</h3><button class="chip" data-launch="osk" type="button">Open keyboard</button>`;
     if (id === "dnd") return `<h3>Do not disturb</h3><p class="date">Windows keeps this setting. Taher opens it rather than guessing the current state.</p><button class="chip" data-launch="ms-settings:quiethours" type="button">Open Do not disturb</button>`;
     if (id === "night") return `<h3>Night light</h3><button class="chip" data-launch="ms-settings:nightlight" type="button">Open Night light</button>`;
-    if (id === "tray" || id === "toggles") return `<h3>${esc(item.name)}</h3><button class="chip" data-open-panel="quick" type="button">Open quick controls</button>`;
+    if (id === "tray" || id === "toggles") {
+      return `<h3>Quick toggles</h3><div class="toggle-grid">
+        <button class="chip" data-launch="ms-settings:network-wifi" type="button">Wi-Fi</button>
+        <button class="chip" data-launch="ms-settings:bluetooth" type="button">Bluetooth</button>
+        <button class="chip" data-launch="ms-settings:quiethours" type="button">Do not disturb</button>
+        <button class="chip" data-launch="ms-settings:nightlight" type="button">Night light</button>
+      </div><p class="date">Each button opens the matching Windows control so the change is real.</p>
+      <label class="date">Sound<input class="widget-range" id="widget-volume" type="range" min="0" max="100" value="${s.volume == null ? 0 : Math.round(s.volume * 100)}" /></label>
+      <label class="date">Brightness<input class="widget-range" id="widget-brightness" type="range" min="0" max="100" value="${s.brightness == null ? 70 : s.brightness}" /></label>`;
+    }
     if (id === "awake") return `<h3>Keep awake</h3><p class="date">${local?.awake ? "The display is being kept awake." : "The display can sleep normally."}</p><button class="chip" data-awake="${local?.awake ? "0" : "1"}" type="button">${local?.awake ? "Allow sleep" : "Keep awake"}</button>`;
     if (id === "breaks") return `<h3>Breaks</h3><p class="date">Start a 5 minute break timer.</p><button class="chip" data-timer="5" type="button">Start break</button>`;
-    if (id === "volume") return `<h3>Sound</h3><div class="big">${s.volume == null ? "Unavailable" : Math.round(s.volume * 100)}</div>`;
+    if (id === "volume") {
+      const value = s.volume == null ? 0 : Math.round(s.volume * 100);
+      return `<h3>Sound</h3><div class="big" id="volume-readout">${s.volume == null ? "Unavailable" : (s.muted ? "Muted" : value)}</div><input class="widget-range" id="widget-volume" type="range" min="0" max="100" value="${value}" ${s.volume == null ? "disabled" : ""} /><button class="chip" data-mute="${s.muted ? "0" : "1"}" type="button">${s.muted ? "Unmute" : "Mute"}</button>`;
+    }
     return `<h3>${esc(item.name)}</h3><p class="date">This widget is on the bar.</p>`;
   }
 
@@ -317,6 +357,7 @@
     ensurePublic,
     stopwatchAction,
     setPicked(value) { picked = value; },
+    setAiStatus(info) { aiInfo = info; },
     stats
   };
 })();

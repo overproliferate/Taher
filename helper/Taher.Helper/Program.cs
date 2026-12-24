@@ -27,6 +27,8 @@ internal static class Program
     private static Rect _savedWork;
     private static bool _haveWork;
     private static bool _taskbarHidden;
+    private static string _barEdge = "top";
+    private static int _barHeight = 86;
 
     [STAThread]
     private static void Main(string[] args)
@@ -46,6 +48,9 @@ internal static class Program
 
         var watch = new Thread(WatchParent) { IsBackground = true };
         watch.Start();
+        AppBar.EnsureWindow();
+        var keepHidden = new Thread(KeepTaskbarHidden) { IsBackground = true };
+        keepHidden.Start();
 
         var input = new Thread(ReadCommands) { IsBackground = true };
         input.Start();
@@ -233,6 +238,8 @@ internal static class Program
             LoadSavedWorkArea();
         }
 
+        _barEdge = bar == "bottom" ? "bottom" : "top";
+        _barHeight = Math.Max(48, height);
         SetTaskbarVisible(false);
         _taskbarHidden = true;
 
@@ -243,10 +250,26 @@ internal static class Program
             else work.Top = Math.Min(work.Bottom - 200, work.Top + height);
             SystemParametersInfo(SpiSetWorkArea, 0, ref work, SpifSendChange);
         }
+        // Windows 11 can ignore SPI_SETWORKAREA for maximized windows. An appbar
+        // reserves the edge so caption buttons stay below a top bar, or above a bottom bar.
+        AppBar.Reserve(bar, height);
+    }
+
+    private static void KeepTaskbarHidden()
+    {
+        while (_running)
+        {
+            Thread.Sleep(1500);
+            if (!_taskbarHidden) continue;
+            var tray = FindWindow("Shell_TrayWnd", null);
+            if (tray != IntPtr.Zero && IsWindowVisible(tray)) SetTaskbarVisible(false);
+            AppBar.Reserve(_barEdge, _barHeight);
+        }
     }
 
     private static void RestoreTaskbar()
     {
+        AppBar.Release();
         SetTaskbarVisible(true);
         _taskbarHidden = false;
         if (!_haveWork) LoadSavedWorkArea();
@@ -335,21 +358,33 @@ internal static class Program
                 {
                     _winDown = true;
                     _winCombo = false;
+                    // Hold the Windows key back. Passing the down and then eating the up
+                    // leaves Windows thinking Win is still held, so letters become shortcuts.
+                    return (IntPtr)1;
                 }
-                else if (up)
+                if (up)
                 {
                     var open = _winDown && !_winCombo;
+                    var combo = _winCombo;
                     _winDown = false;
+                    _winCombo = false;
                     if (open)
                     {
                         Emit(new { type = "win" });
                         return (IntPtr)1;
                     }
+                    // A combo already sent a synthetic Win down. Send the matching up.
+                    if (combo) return CallNextHookEx(_hook, nCode, wParam, lParam);
+                    return (IntPtr)1;
                 }
             }
             else if (_winDown && down)
             {
-                _winCombo = true;
+                if (!_winCombo)
+                {
+                    _winCombo = true;
+                    keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+                }
             }
 
             if (vk is 0x12 or 0xA4 or 0xA5)
@@ -448,6 +483,7 @@ internal static class Program
     [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hhk);
     [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string lpModuleName);
     [DllImport("user32.dll")] private static extern int GetMessage(out Msg lpMsg, IntPtr hWnd, uint min, uint max);
     [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Msg lpMsg);
@@ -630,7 +666,7 @@ internal static class WindowList
             try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { }
             // Live thumbnails for the first windows. Later cards still show the icon and title.
             var preview = list.Count < 8 ? CapturePreview(hwnd) : null;
-            list.Add(new { hwnd = hwnd.ToInt64().ToString(), title, process = proc, preview });
+            list.Add(new { hwnd = hwnd.ToInt64().ToString(), title, process = proc, preview, foreground = hwnd == GetForegroundWindow() });
             return true;
         }, IntPtr.Zero);
         return list;
@@ -1130,4 +1166,121 @@ internal static class NotificationWatch
     {
         Program.EmitNotification(new { type = "notification-access", status = _status, detail = _detail });
     }
+}
+
+internal static class AppBar
+{
+    private const uint AbmNew = 0;
+    private const uint AbmRemove = 1;
+    private const uint AbmQueryPos = 2;
+    private const uint AbmSetPos = 3;
+    private const uint AbeTop = 1;
+    private const uint AbeBottom = 3;
+    private const int WsPopup = unchecked((int)0x80000000);
+    private const int WsExToolwindow = 0x00000080;
+    private const int WsExNoactivate = 0x08000000;
+
+    private static IntPtr _hwnd;
+    private static bool _registered;
+    private static string _bar = "";
+    private static int _height;
+    private static readonly WndProc Proc = DefWindowProc;
+
+    public static void EnsureWindow()
+    {
+        if (_hwnd != IntPtr.Zero) return;
+        var wc = new WndClass
+        {
+            lpfnWndProc = Proc,
+            hInstance = GetModuleHandle(null),
+            lpszClassName = "TaherAppBar"
+        };
+        RegisterClass(ref wc);
+        _hwnd = CreateWindowEx(WsExToolwindow | WsExNoactivate, "TaherAppBar", "Taher", WsPopup, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+    }
+
+    public static void Reserve(string bar, int height)
+    {
+        EnsureWindow();
+        if (_hwnd == IntPtr.Zero) return;
+        var edge = bar == "bottom" ? "bottom" : "top";
+        if (_registered && (_bar != edge || _height != height)) Release();
+
+        var data = NewData();
+        if (!_registered)
+        {
+            SHAppBarMessage(AbmNew, ref data);
+            _registered = true;
+        }
+        _bar = edge;
+        _height = height;
+
+        var screenW = GetSystemMetrics(0);
+        var screenH = GetSystemMetrics(1);
+        data.uEdge = edge == "bottom" ? AbeBottom : AbeTop;
+        data.rc = edge == "bottom"
+            ? new Rect { Left = 0, Top = screenH - height, Right = screenW, Bottom = screenH }
+            : new Rect { Left = 0, Top = 0, Right = screenW, Bottom = height };
+        SHAppBarMessage(AbmQueryPos, ref data);
+        if (edge == "bottom") data.rc.Top = data.rc.Bottom - height;
+        else data.rc.Bottom = data.rc.Top + height;
+        SHAppBarMessage(AbmSetPos, ref data);
+    }
+
+    public static void Release()
+    {
+        if (!_registered || _hwnd == IntPtr.Zero) return;
+        var data = NewData();
+        SHAppBarMessage(AbmRemove, ref data);
+        _registered = false;
+        _bar = "";
+        _height = 0;
+    }
+
+    private static AppBarData NewData()
+    {
+        return new AppBarData
+        {
+            cbSize = Marshal.SizeOf<AppBarData>(),
+            hWnd = _hwnd
+        };
+    }
+
+    private delegate IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AppBarData
+    {
+        public int cbSize;
+        public IntPtr hWnd;
+        public uint uCallbackMessage;
+        public uint uEdge;
+        public Rect rc;
+        public int lParam;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WndClass
+    {
+        public uint style;
+        public WndProc lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        public string? lpszMenuName;
+        public string lpszClassName;
+    }
+
+    [DllImport("shell32.dll")] private static extern uint SHAppBarMessage(uint dwMessage, ref AppBarData pData);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern ushort RegisterClass(ref WndClass lpWndClass);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateWindowEx(int dwExStyle, string lpClassName, string lpWindowName, int dwStyle, int x, int y, int nWidth, int nHeight, IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+    [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? lpModuleName);
 }

@@ -133,6 +133,7 @@ function widgetById(id) {
   if (id === "network") return WIDGET_BY_ID.net;
   if (id === "clock") return { id: "clock", name: "Clock", group: "Clocks", source: "local" };
   if (id === "volume") return { id: "volume", name: "Sound", group: "System", source: "local" };
+  if (id === "stash") return { id: "stash", name: "Stash", group: "Apps and files", source: "local" };
   return WIDGET_BY_ID[id] || null;
 }
 

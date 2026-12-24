@@ -175,6 +175,7 @@ async function openWidget(id) {
   $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(id, state);
   await window.TaherWidgetView.refreshLocal();
   await window.TaherWidgetView.ensurePublic(id, state);
+  if (id === "ai" && window.taher.aiStatus) window.TaherWidgetView.setAiStatus(await window.taher.aiStatus());
   if (widgetOpen === id) $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(id, state);
 }
 
@@ -202,14 +203,38 @@ const pinnedApps = [
   { id: "settings", name: "Settings", target: "ms-settings:" }
 ];
 
+let openWindows = [];
+
+function appMark(win) {
+  const name = String(win.process || win.title || "?").replace(/\.exe$/i, "");
+  const letter = (name[0] || "?").toUpperCase();
+  return `<span class="app-letter">${escapeHtml(letter)}</span>`;
+}
+
 function appRow() {
   const row = document.createElement("div");
   row.className = "pill apps hit";
-  row.title = "Apps";
-  row.innerHTML = pinnedApps.map((app) => `
-    <button class="app-icon" data-launch="${app.target}" type="button" title="${app.name}">${appIcons[app.id]}</button>
+  row.title = "Open apps";
+  row.dataset.tray = "1";
+  if (!openWindows.length) {
+    row.innerHTML = `<span class="app-empty">No open apps</span>`;
+    return row;
+  }
+  row.innerHTML = openWindows.slice(0, 8).map((win) => `
+    <button class="app-icon ${win.foreground ? "active" : ""}" data-hwnd="${escapeHtml(win.hwnd)}" type="button" title="${escapeHtml(win.title || win.process || "App")}">${appMark(win)}</button>
   `).join("");
   return row;
+}
+
+async function refreshWindows() {
+  const res = await window.taher.command("windows");
+  const next = res.windows || [];
+  const same = next.length === openWindows.length && next.every((win, i) => win.hwnd === openWindows[i]?.hwnd && !!win.foreground === !!openWindows[i]?.foreground && win.title === openWindows[i]?.title);
+  openWindows = next;
+  if (same) return;
+  const tray = document.querySelector("[data-tray]");
+  if (tray) tray.replaceWith(appRow());
+  fitBar();
 }
 
 function renderWidgets() {
@@ -349,7 +374,7 @@ function renderPanel() {
     </div>
     <div class="card">
       <h4><span class="label">Stash</span><span>${stash.length ? stash.length + " items" : ""}</span></h4>
-      ${stash.length ? stash.map((f) => `<div class="stash-item"><span>${escapeHtml(f.name)}</span><button class="chip" data-unstash="${escapeHtml(f.path)}" type="button">Remove</button></div>`).join("") : `<div class="stash-empty">Drop a file on the center pill</div>`}
+      ${stash.length ? stash.map((f) => `<div class="stash-item"><button class="chip" data-open-stash="${escapeHtml(f.path)}" type="button">${escapeHtml(f.name)}</button><button class="chip" data-unstash="${escapeHtml(f.path)}" type="button">Remove</button></div>`).join("") : `<div class="stash-empty">Drop a file on the center pill</div>`}
     </div>
     <div class="card action" data-layout="${state.bar === "bottom" ? "top" : "bottom"}">
       <h4><span class="label">Layout</span></h4>
@@ -442,7 +467,9 @@ async function refreshLive() {
     }
   }
   media = previewMedia(await window.taher.command("media"));
-  renderWidgets();
+  const dragging = document.activeElement?.classList?.contains("widget-range");
+  if (!dragging) renderWidgets();
+  await refreshWindows();
   renderPill();
   if (panelOpen) renderPanel();
 }
@@ -648,6 +675,25 @@ document.body.addEventListener("click", async (e) => {
     window.taher.command("launch", { target: launch.dataset.launch });
     return;
   }
+  const openApp = e.target.closest("[data-hwnd]");
+  if (openApp) {
+    await window.taher.command("activate", { hwnd: openApp.dataset.hwnd });
+    await refreshWindows();
+    return;
+  }
+  const muteBtn = e.target.closest("[data-mute]");
+  if (muteBtn) {
+    await window.taher.command("mute", { value: muteBtn.dataset.mute === "1" });
+    await window.TaherWidgetView.refreshLocal();
+    if (widgetOpen) $("widget-panel").innerHTML = window.TaherWidgetView.panelHtml(widgetOpen, state);
+    renderWidgets();
+    return;
+  }
+  const stashOpen = e.target.closest("[data-open-stash]");
+  if (stashOpen) {
+    await window.taher.openPath(stashOpen.dataset.openStash);
+    return;
+  }
 
   const themeBtn = e.target.closest("[data-theme]");
   if (themeBtn) {
@@ -728,6 +774,24 @@ document.body.addEventListener("click", async (e) => {
     state.stash = state.stash.filter((f) => f.path !== unstash.dataset.unstash);
     await window.taher.saveState({ stash: state.stash });
     renderPanel();
+  }
+});
+
+document.body.addEventListener("input", async (e) => {
+  if (e.target.id === "widget-volume") {
+    const value = Number(e.target.value);
+    const readout = $("volume-readout");
+    if (readout) readout.textContent = String(value);
+    await window.taher.command("volume", { value: value / 100 });
+    await window.TaherWidgetView.refreshLocal();
+    renderWidgets();
+    return;
+  }
+  if (e.target.id === "widget-brightness") {
+    const value = Number(e.target.value);
+    const readout = $("brightness-readout");
+    if (readout) readout.textContent = String(value);
+    await window.taher.command("brightness", { value });
   }
 });
 
