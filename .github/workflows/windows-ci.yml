@@ -44,7 +44,9 @@ jobs:
         run: npm test
 
       - name: Build Windows setup and portable packages
-        run: npm run dist
+        run: |
+          npm config set script-shell "C:/Program Files/Git/bin/bash.exe"
+          npm run dist
 
       - name: Check the Windows build
         env:

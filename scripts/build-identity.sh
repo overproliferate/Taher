@@ -2,6 +2,9 @@
 # Build and sign the per-user sparse identity package used for notification access.
 # The private key stays in the build directory and is not shipped.
 set -euo pipefail
+trap 'echo "Identity build failed at line $LINENO" >&2' ERR
+# Git for Windows keeps openssl in usr/bin, which npm's shell does not always include.
+export PATH="/usr/bin:/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/resources/identity"
 WORK="$(mktemp -d)"
@@ -66,8 +69,8 @@ render_logo 150 "$WORK/layout/Assets/Square150x150Logo.png"
 rm -rf "$ROOT/resources/identity-assets"
 mkdir -p "$ROOT/resources/identity-assets"
 cp "$WORK/layout/Assets/"*.png "$ROOT/resources/identity-assets/"
-openssl req -x509 -newkey rsa:2048 -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -days 3650 -nodes -subj "/CN=Taher" >/dev/null 2>&1
-openssl pkcs12 -export -out "$WORK/taher-identity.pfx" -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -passout pass:taher-identity >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -keyout "$WORK/key.pem" -out "$WORK/cert.pem" -days 3650 -nodes -subj "/CN=Taher" >/dev/null
+openssl pkcs12 -export -out "$WORK/taher-identity.pfx" -inkey "$WORK/key.pem" -in "$WORK/cert.pem" -passout pass:taher-identity >/dev/null
 cp "$WORK/cert.pem" "$OUT/taher-identity.cer"
 # openappx expects a DER or PEM public cert; also write a DER copy for Import-Certificate.
 openssl x509 -in "$WORK/cert.pem" -outform DER -out "$OUT/taher-identity.cer"
