@@ -6,16 +6,50 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/resources/identity"
 WORK="$(mktemp -d)"
 export PATH="$HOME/.local/bin:$PATH"
-if ! command -v openappx >/dev/null; then
-  python3 -m pip install --user 'openappx[sign]'
+
+python_bin() {
+  if command -v python3 >/dev/null 2>&1; then
+    command -v python3
+  elif command -v python >/dev/null 2>&1; then
+    command -v python
+  else
+    echo "Python is required to build the identity package." >&2
+    exit 1
+  fi
+}
+
+PYTHON="$(python_bin)"
+if ! command -v openappx >/dev/null 2>&1; then
+  "$PYTHON" -m pip install --user 'openappx[sign]'
   export PATH="$HOME/.local/bin:$PATH"
 fi
+
+render_logo() {
+  local size="$1"
+  local dest="$2"
+  if command -v rsvg-convert >/dev/null 2>&1; then
+    rsvg-convert -w "$size" -h "$size" "$ROOT/assets/icon.svg" -o "$dest"
+    return
+  fi
+  # Windows runners do not ship rsvg-convert. Resize the existing PNG instead.
+  "$PYTHON" - "$ROOT/assets/icon.png" "$dest" "$size" <<'PY'
+import sys
+src, dest, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+try:
+    from PIL import Image
+except ImportError:
+    sys.exit("Pillow is required to resize the icon when rsvg-convert is missing")
+image = Image.open(src).convert("RGBA")
+image.resize((size, size), Image.Resampling.LANCZOS).save(dest)
+PY
+}
+
 rm -rf "$OUT"
 mkdir -p "$OUT" "$WORK/layout/Assets"
 cp "$ROOT/build/identity/AppxManifest.xml" "$WORK/layout/AppxManifest.xml"
-rsvg-convert -w 50 -h 50 "$ROOT/assets/icon.svg" -o "$WORK/layout/Assets/StoreLogo.png"
-rsvg-convert -w 44 -h 44 "$ROOT/assets/icon.svg" -o "$WORK/layout/Assets/Square44x44Logo.png"
-rsvg-convert -w 150 -h 150 "$ROOT/assets/icon.svg" -o "$WORK/layout/Assets/Square150x150Logo.png"
+render_logo 50 "$WORK/layout/Assets/StoreLogo.png"
+render_logo 44 "$WORK/layout/Assets/Square44x44Logo.png"
+render_logo 150 "$WORK/layout/Assets/Square150x150Logo.png"
 # Sparse packages resolve these logo paths from the external location, which is the app folder.
 rm -rf "$ROOT/resources/identity-assets"
 mkdir -p "$ROOT/resources/identity-assets"
