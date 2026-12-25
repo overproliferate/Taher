@@ -31,7 +31,9 @@ test("published Windows binaries are real executables when a Windows build is pr
     path.join(root, "dist", "Taher-Setup-1.0.0.exe"),
     path.join(root, "dist", "Taher-Portable-1.0.0.exe")
   ];
-  if (!requireBinaries && files.some((file) => !fs.existsSync(file))) return;
+  if (!requireBinaries && files.some((file) => !fs.existsSync(file))) {
+    return;
+  }
   for (const file of files) {
     assert.equal(fs.existsSync(file), true, `${file} is missing`);
     peFile(file);

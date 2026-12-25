@@ -7,10 +7,15 @@ OUT="$ROOT/resources/identity"
 WORK="$(mktemp -d)"
 export PATH="$HOME/.local/bin:$PATH"
 
+python_works() {
+  command -v "$1" >/dev/null 2>&1 && "$1" -c "import sys" >/dev/null 2>&1
+}
+
 python_bin() {
-  if command -v python3 >/dev/null 2>&1; then
+  # Windows ships a python3.exe stub that is on PATH but does not run Python.
+  if python_works python3; then
     command -v python3
-  elif command -v python >/dev/null 2>&1; then
+  elif python_works python; then
     command -v python
   else
     echo "Python is required to build the identity package." >&2
@@ -20,8 +25,15 @@ python_bin() {
 
 PYTHON="$(python_bin)"
 if ! command -v openappx >/dev/null 2>&1; then
-  "$PYTHON" -m pip install --user 'openappx[sign]'
+  "$PYTHON" -m pip install 'openappx[sign]'
   export PATH="$HOME/.local/bin:$PATH"
+  # pip puts console scripts next to the interpreter on Windows.
+  PY_SCRIPTS="$("$PYTHON" -c "import sysconfig; print(sysconfig.get_path('scripts'))")"
+  export PATH="$PY_SCRIPTS:$PATH"
+fi
+if ! command -v openappx >/dev/null 2>&1; then
+  echo "openappx is required to pack the identity package." >&2
+  exit 1
 fi
 
 render_logo() {
