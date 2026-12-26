@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jarvis desktop</title>
+  <link rel="stylesheet" href="viewer.css" />
+</head>
+<body>
+  <header class="bar">
+    <div>
+      <b>Jarvis desktop</b>
+      <span id="mode" class="mode">View only</span>
+    </div>
+    <div class="actions">
+      <button id="take" type="button">Take control</button>
+      <button id="release" type="button" hidden>Return to view only</button>
+    </div>
+  </header>
+  <main class="stage">
+    <div id="empty" class="empty">The desktop connection is not set up yet.</div>
+    <webview id="remote" partition="persist:jarvis-desktop"></webview>
+    <div id="shield" class="shield" tabindex="0" aria-label="View only. Mouse and keyboard stay on this laptop."></div>
+  </main>
+  <script src="viewer.js"></script>
+</body>
+</html>

@@ -8,7 +8,9 @@
   "scripts": {
     "start": "electron .",
     "publish-helper": "dotnet publish helper/Taher.Helper/Taher.Helper.csproj -c Release -o resources/helper && dotnet publish helper/Taher.Restore/Taher.Restore.csproj -c Release -o resources/helper",
-    "dist": "npm run publish-helper && electron-builder --win nsis portable --x64"
+    "build-identity": "bash scripts/build-identity.sh",
+    "dist": "npm run publish-helper && npm run build-identity && electron-builder --win nsis portable --x64 --publish never",
+    "test": "node --test test/ai.test.js test/jarvis.test.js test/agent.test.js test/viewer.test.js test/widgets.test.js test/startup.test.js test/notifications.test.js test/layout.test.js test/shell.test.js test/windows-smoke.test.js"
   },
   "build": {
     "appId": "app.taher.desktop",
@@ -22,6 +24,13 @@
       "assets/**/*",
       "package.json"
     ],
+    "extraFiles": [
+      {
+        "from": "resources/identity-assets",
+        "to": "Assets",
+        "filter": ["StoreLogo.png", "Square44x44Logo.png", "Square150x150Logo.png"]
+      }
+    ],
     "extraResources": [
       {
         "from": "resources/helper",
@@ -29,12 +38,18 @@
         "filter": ["TaherHelper.exe", "TaherRestore.exe"]
       },
       {
+        "from": "resources/identity",
+        "to": "identity",
+        "filter": ["Taher.Identity.msix", "taher-identity.cer"]
+      },
+      {
         "from": "assets/wallpapers",
         "to": "wallpapers"
       }
     ],
     "win": {
-      "icon": "assets/icon.png",
+      "icon": "assets/icon.ico",
+      "requestedExecutionLevel": "asInvoker",
       "target": [
         { "target": "nsis", "arch": ["x64"] },
         { "target": "portable", "arch": ["x64"] }
@@ -46,9 +61,15 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
+      "selectPerMachineByDefault": false,
+      "allowElevation": false,
+      "packElevateHelper": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "shortcutName": "Taher",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
       "artifactName": "Taher-Setup-${version}.exe",
       "include": "build/installer.nsh",
       "deleteAppDataOnUninstall": false
